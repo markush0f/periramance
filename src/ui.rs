@@ -587,7 +587,9 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
             if query.is_empty() {
                 return true;
             }
-            p.name.to_ascii_lowercase().contains(&query) || p.pid.to_string().contains(&query)
+            p.display_name.to_ascii_lowercase().contains(&query)
+                || p.detail.to_ascii_lowercase().contains(&query)
+                || p.pid.to_string().contains(&query)
         })
         .collect();
 
@@ -598,7 +600,10 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
                 .partial_cmp(&b.cpu_usage)
                 .unwrap_or(std::cmp::Ordering::Equal),
             SortColumn::Memory => a.memory_bytes.cmp(&b.memory_bytes),
-            SortColumn::Name => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+            SortColumn::Name => a
+                .display_name
+                .to_ascii_lowercase()
+                .cmp(&b.display_name.to_ascii_lowercase()),
             SortColumn::Pid => a.pid.cmp(&b.pid),
         };
         if state.sort_desc { ord.reverse() } else { ord }
@@ -695,7 +700,7 @@ fn render_process_row(
 ) {
     let protected = is_protected(proc, self_pid);
     let cols = compute_cols(row_w);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 34.0), egui::Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 46.0), egui::Sense::hover());
     if resp.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::ZERO, BG_SUBTLE);
@@ -712,8 +717,23 @@ fn render_process_row(
                 .color(TEXT_DIM),
         );
     });
-    cell(ui, rect, cols.name, left, |ui| {
-        ui.add(egui::Label::new(RichText::new(&proc.name).size(14.5).color(TEXT)).truncate());
+    cell(ui, rect, cols.name, Layout::top_down(Align::LEFT), |ui| {
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(RichText::new(&proc.display_name).size(14.0).color(TEXT)).truncate(),
+        );
+        if !proc.detail.is_empty() {
+            let path_resp = ui.add(
+                egui::Label::new(
+                    RichText::new(&proc.detail)
+                        .size(11.5)
+                        .monospace()
+                        .color(TEXT_DIM),
+                )
+                .truncate(),
+            );
+            path_resp.on_hover_text(&proc.detail);
+        }
     });
     cell(ui, rect, cols.cpu, right, |ui| {
         ui.label(
@@ -782,12 +802,23 @@ fn render_kill_modal(
         )
         .show(ctx, |ui| {
             ui.label(
-                RichText::new(format!("{}  [PID {}]", pending.process.name, pending.process.pid))
-                    .size(15.5)
-                    .monospace()
-                    .strong()
-                    .color(TEXT),
+                RichText::new(format!(
+                    "{}  [PID {}]",
+                    pending.process.display_name, pending.process.pid
+                ))
+                .size(15.5)
+                .monospace()
+                .strong()
+                .color(TEXT),
             );
+            if !pending.process.detail.is_empty() {
+                ui.label(
+                    RichText::new(&pending.process.detail)
+                        .size(12.0)
+                        .monospace()
+                        .color(TEXT_DIM),
+                );
+            }
             ui.label(
                 RichText::new(format!(
                     "CPU {:.1}%  ·  RAM {}",

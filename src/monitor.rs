@@ -1,4 +1,6 @@
 use std::collections::{HashSet, VecDeque};
+use std::ffi::OsString;
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -63,6 +65,8 @@ impl DiskEntry {
 pub struct ProcessEntry {
     pub pid: u32,
     pub name: String,
+    pub display_name: String,
+    pub detail: String,
     pub cpu_usage: f32,
     pub memory_bytes: u64,
     pub uid: Option<u32>,
@@ -132,6 +136,7 @@ pub struct SystemMonitor {
     cached_disks: Vec<DiskEntry>,
     self_pid: u32,
     current_uid: Option<u32>,
+    home_dir: Option<String>,
 }
 
 impl SystemMonitor {
@@ -175,6 +180,7 @@ impl SystemMonitor {
             cached_disks,
             self_pid,
             current_uid,
+            home_dir: std::env::var("HOME").ok(),
         }
     }
 
@@ -216,6 +222,7 @@ impl SystemMonitor {
         self.mem_history.push(mem_pct);
 
         let core_count = per_core_cpu.len().max(1) as f32;
+        let home = self.home_dir.as_deref();
         let processes: Vec<ProcessEntry> = self
             .sys
             .processes()
@@ -224,9 +231,14 @@ impl SystemMonitor {
             .filter(|p| p.thread_kind().is_none())
             .map(|p| {
                 let status = p.status();
+                let raw_name = p.name().to_string_lossy().into_owned();
+                let (display_name, detail) =
+                    build_process_labels(&raw_name, p.exe(), p.cmd(), home);
                 ProcessEntry {
                     pid: p.pid().as_u32(),
-                    name: p.name().to_string_lossy().into_owned(),
+                    name: raw_name,
+                    display_name,
+                    detail,
                     // Normalize to 0..100% of total machine capacity
                     cpu_usage: (p.cpu_usage() / core_count).clamp(0.0, 100.0),
                     memory_bytes: p.memory(),
@@ -279,6 +291,69 @@ fn process_refresh_kind() -> ProcessRefreshKind {
         .with_memory()
         .with_user(UpdateKind::OnlyIfNotSet)
         .with_exe(UpdateKind::OnlyIfNotSet)
+        .with_cmd(UpdateKind::OnlyIfNotSet)
+}
+
+pub fn build_process_labels(
+    comm: &str,
+    exe: Option<&Path>,
+    cmd: &[OsString],
+    home_dir: Option<&str>,
+) -> (String, String) {
+    let exe_str = exe.map(|p| p.to_string_lossy().into_owned());
+    let base_name = exe
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| comm.to_string());
+
+    let args: Vec<String> = cmd
+        .iter()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+
+    let mut display_name = base_name.clone();
+    let lower = base_name.to_ascii_lowercase();
+
+    // Show Chromium/Electron subprocess role (e.g. "chrome · renderer", "code · gpu-process")
+    if let Some(role) = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--type="))
+        .filter(|r| !r.is_empty())
+    {
+        display_name = format!("{base_name} · {role}");
+    } else if matches!(
+        lower.as_str(),
+        "node" | "python" | "python3" | "ruby" | "java" | "deno" | "bun" | "bash" | "zsh" | "sh"
+    ) {
+        // Show the target script/entry file for generic runtimes
+        if let Some(target) = args.iter().find(|a| !a.starts_with('-') && !a.is_empty()) {
+            let short = Path::new(target)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| target.clone());
+            display_name = format!("{base_name} · {short}");
+        }
+    }
+
+    let raw_path = exe_str
+        .or_else(|| cmd.first().map(|c| c.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let detail = shorten_home(&raw_path, home_dir);
+
+    (display_name, detail)
+}
+
+fn shorten_home(path: &str, home_dir: Option<&str>) -> String {
+    if let Some(home) = home_dir
+        && !home.is_empty()
+        && let Some(rest) = path.strip_prefix(home)
+    {
+        return format!("~{rest}");
+    }
+    path.to_string()
 }
 
 fn format_status(status: ProcessStatus) -> String {
@@ -552,5 +627,30 @@ mod tests {
         assert_eq!(freq_ratio_percent(750.0, 1500.0), 50.0);
         assert_eq!(freq_ratio_percent(0.0, 1500.0), 0.0);
         assert_eq!(freq_ratio_percent(100.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn builds_specific_process_labels_and_short_home_path() {
+        let (name, path) = build_process_labels(
+            "node",
+            Some(Path::new("/home/markus/app/node")),
+            &[
+                OsString::from("node"),
+                OsString::from("--watch"),
+                OsString::from("/home/markus/app/server.js"),
+            ],
+            Some("/home/markus"),
+        );
+        assert_eq!(name, "node · server.js");
+        assert_eq!(path, "~/app/node");
+
+        let (chrome_name, chrome_path) = build_process_labels(
+            "chrome",
+            Some(Path::new("/opt/google/chrome/chrome")),
+            &[OsString::from("chrome"), OsString::from("--type=renderer")],
+            Some("/home/markus"),
+        );
+        assert_eq!(chrome_name, "chrome · renderer");
+        assert_eq!(chrome_path, "/opt/google/chrome/chrome");
     }
 }
