@@ -314,18 +314,29 @@ fn render_overview(
                         ui.label(RichText::new("%").size(18.0).monospace().color(IRA_RED));
                     });
                     ui.add_space(8.0);
-                    theme::draw_thin_bar(ui, gpu.vram_percent(), ui.available_width(), IRA_RED);
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "VRAM {} / {}",
-                            format_bytes(gpu.vram_used_bytes),
-                            format_bytes(gpu.vram_total_bytes)
-                        ))
-                        .size(13.0)
-                        .monospace()
-                        .color(TEXT_DIM),
-                    );
+                    if gpu.vram_total_bytes > 0 {
+                        theme::draw_thin_bar(ui, gpu.vram_percent(), ui.available_width(), IRA_RED);
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "VRAM {} / {}",
+                                format_bytes(gpu.vram_used_bytes),
+                                format_bytes(gpu.vram_total_bytes)
+                            ))
+                            .size(13.0)
+                            .monospace()
+                            .color(TEXT_DIM),
+                        );
+                    } else {
+                        theme::draw_thin_bar(ui, gpu.usage_percent, ui.available_width(), IRA_RED);
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Memoria compartida")
+                                .size(13.0)
+                                .monospace()
+                                .color(TEXT_DIM),
+                        );
+                    }
                     ui.label(
                         RichText::new(&gpu.name)
                             .size(12.5)

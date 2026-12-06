@@ -361,7 +361,10 @@ fn read_gpu_metrics() -> Option<GpuMetrics> {
     if let Some(nv) = read_nvidia_gpu() {
         return Some(nv);
     }
-    read_amd_sysfs_gpu()
+    if let Some(amd) = read_amd_sysfs_gpu() {
+        return Some(amd);
+    }
+    read_intel_sysfs_gpu()
 }
 
 fn read_nvidia_gpu() -> Option<GpuMetrics> {
@@ -379,30 +382,101 @@ fn read_nvidia_gpu() -> Option<GpuMetrics> {
     text.lines().next().and_then(parse_nvidia_smi_line)
 }
 
+fn drm_card_paths() -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return Vec::new();
+    };
+    let mut cards: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("card") && !n.contains('-'))
+        })
+        .collect();
+    cards.sort();
+    cards
+}
+
+fn read_hwmon_temp(device_dir: &std::path::Path) -> Option<f32> {
+    let hwmon_dir = device_dir.join("hwmon");
+    let entries = std::fs::read_dir(hwmon_dir).ok()?;
+    for entry in entries.flatten() {
+        let temp_path = entry.path().join("temp1_input");
+        if let Ok(raw) = std::fs::read_to_string(temp_path)
+            && let Ok(millideg) = raw.trim().parse::<f32>()
+        {
+            return Some(millideg / 1000.0);
+        }
+    }
+    None
+}
+
 fn read_amd_sysfs_gpu() -> Option<GpuMetrics> {
-    for card in 0..4 {
-        let base = format!("/sys/class/drm/card{card}/device");
-        let Ok(busy_str) = std::fs::read_to_string(format!("{base}/gpu_busy_percent")) else {
+    for card in drm_card_paths() {
+        let dev = card.join("device");
+        let Ok(busy_str) = std::fs::read_to_string(dev.join("gpu_busy_percent")) else {
             continue;
         };
         let Ok(usage_percent) = busy_str.trim().parse::<f32>() else {
             continue;
         };
-        let vram_used_bytes = std::fs::read_to_string(format!("{base}/mem_info_vram_used"))
+        let vram_used_bytes = std::fs::read_to_string(dev.join("mem_info_vram_used"))
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(0);
-        let vram_total_bytes = std::fs::read_to_string(format!("{base}/mem_info_vram_total"))
+        let vram_total_bytes = std::fs::read_to_string(dev.join("mem_info_vram_total"))
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(0);
+        let temp_celsius = read_hwmon_temp(&dev);
+        let card_name = card
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("card");
         return Some(GpuMetrics {
-            name: format!("AMD GPU card{card}"),
+            name: format!("AMD Radeon ({card_name})"),
             usage_percent: usage_percent.clamp(0.0, 100.0),
             vram_used_bytes,
             vram_total_bytes,
-            temp_celsius: None,
+            temp_celsius,
         });
+    }
+    None
+}
+
+pub fn freq_ratio_percent(act_mhz: f32, max_mhz: f32) -> f32 {
+    if max_mhz <= 0.0 {
+        return 0.0;
+    }
+    (act_mhz / max_mhz * 100.0).clamp(0.0, 100.0)
+}
+
+fn read_intel_sysfs_gpu() -> Option<GpuMetrics> {
+    for card in drm_card_paths() {
+        let dev = card.join("device");
+        let vendor = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
+        if vendor.trim() != "0x8086" {
+            continue;
+        }
+        let act = std::fs::read_to_string(card.join("gt_act_freq_mhz"))
+            .or_else(|_| std::fs::read_to_string(card.join("gt/gt0/rps_act_freq_mhz")))
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok());
+        let max = std::fs::read_to_string(card.join("gt_max_freq_mhz"))
+            .or_else(|_| std::fs::read_to_string(card.join("gt/gt0/rps_max_freq_mhz")))
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok());
+        if let (Some(act_mhz), Some(max_mhz)) = (act, max) {
+            return Some(GpuMetrics {
+                name: "Intel Graphics".to_string(),
+                usage_percent: freq_ratio_percent(act_mhz, max_mhz),
+                vram_used_bytes: 0,
+                vram_total_bytes: 0,
+                temp_celsius: read_hwmon_temp(&dev),
+            });
+        }
     }
     None
 }
@@ -469,5 +543,12 @@ mod tests {
         assert_eq!(gpu.vram_used_bytes, 1406 * 1024 * 1024);
         assert_eq!(gpu.vram_total_bytes, 8151 * 1024 * 1024);
         assert_eq!(gpu.temp_celsius, Some(65.0));
+    }
+
+    #[test]
+    fn computes_intel_freq_ratio_percent() {
+        assert_eq!(freq_ratio_percent(750.0, 1500.0), 50.0);
+        assert_eq!(freq_ratio_percent(0.0, 1500.0), 0.0);
+        assert_eq!(freq_ratio_percent(100.0, 0.0), 0.0);
     }
 }
