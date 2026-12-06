@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use advisor::{SuggestedProcess, suggest_closable};
 use monitor::{SystemMonitor, SystemSnapshot};
 use ui::{UiAction, UiState};
 
@@ -15,7 +14,6 @@ struct PeriramanceApp {
     logo: egui::TextureHandle,
     monitor: SystemMonitor,
     snapshot: SystemSnapshot,
-    suggestions: Vec<SuggestedProcess>,
     ui_state: UiState,
     last_refresh: Instant,
 }
@@ -25,13 +23,11 @@ impl PeriramanceApp {
         let logo = theme::load_logo_texture(ctx);
         let mut monitor = SystemMonitor::new();
         let snapshot = monitor.refresh();
-        let suggestions = suggest_closable(&snapshot);
 
         Self {
             logo,
             monitor,
             snapshot,
-            suggestions,
             ui_state: UiState::default(),
             last_refresh: Instant::now(),
         }
@@ -39,7 +35,6 @@ impl PeriramanceApp {
 
     fn refresh_now(&mut self) {
         self.snapshot = self.monitor.refresh();
-        self.suggestions = suggest_closable(&self.snapshot);
         self.last_refresh = Instant::now();
     }
 }
@@ -59,7 +54,6 @@ impl eframe::App for PeriramanceApp {
             &self.monitor.cpu_history,
             &self.monitor.gpu_history,
             &self.monitor.mem_history,
-            &self.suggestions,
         ) {
             match action {
                 UiAction::Terminate { pid, force } => {

@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect,
-    Shape, Stroke, Vec2,
+    self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Mesh, Pos2,
+    Rect, Shape, Stroke, Vec2,
 };
 
 use crate::monitor::HistoryBuffer;
@@ -201,131 +201,96 @@ pub fn draw_core_vu_meter(ui: &mut egui::Ui, cores: &[f32]) {
     }
 }
 
-/// Precision 3-trace oscilloscope plotting CPU (IRA violet), GPU (IRA red), and RAM (IRA lilac).
-pub fn draw_oscilloscope(
-    ui: &mut egui::Ui,
-    cpu_history: &HistoryBuffer,
-    gpu_history: &HistoryBuffer,
-    mem_history: &HistoryBuffer,
-    has_gpu: bool,
-) {
-    let desired = Vec2::new(ui.available_width(), 150.0);
+/// Clean single-metric chart with explicit 0% / 50% / 100% Y-axis and soft fill.
+pub fn draw_metric_chart(ui: &mut egui::Ui, history: &HistoryBuffer, color: Color32) {
+    let desired = Vec2::new(ui.available_width(), 120.0);
     let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter();
 
-    let plot_bottom = rect.bottom() - 18.0;
-    let plot_top = rect.top() + 6.0;
-    let plot_h = (plot_bottom - plot_top).max(10.0);
-
-    // Subtle baseline + 50% reference hairline
-    let mid_y = plot_bottom - plot_h * 0.5;
-    painter.line_segment(
-        [Pos2::new(rect.left(), mid_y), Pos2::new(rect.right(), mid_y)],
-        Stroke::new(1.0_f32, Color32::from_rgb(19, 19, 25)),
-    );
-    painter.line_segment(
-        [
-            Pos2::new(rect.left(), plot_bottom),
-            Pos2::new(rect.right(), plot_bottom),
-        ],
-        Stroke::new(1.0_f32, HAIRLINE),
+    let axis_w = 38.0_f32;
+    let plot = Rect::from_min_max(
+        Pos2::new(rect.left() + axis_w, rect.top() + 8.0),
+        Pos2::new(rect.right(), rect.bottom() - 8.0),
     );
 
-    // Axis ticks (-60s .. 0s)
-    for (frac, label) in [(0.0, "-60s"), (0.25, "-45s"), (0.5, "-30s"), (0.75, "-15s"), (1.0, "0s")]
-    {
-        let x = rect.left() + rect.width() * frac;
-        painter.line_segment(
-            [Pos2::new(x, plot_bottom), Pos2::new(x, plot_bottom + 4.0)],
-            Stroke::new(1.0_f32, HAIRLINE),
-        );
-        let align = if frac == 0.0 {
-            Align2::LEFT_TOP
-        } else if frac == 1.0 {
-            Align2::RIGHT_TOP
-        } else {
-            Align2::CENTER_TOP
-        };
+    // Explicit Y-axis labels (100%, 50%, 0%) + faint horizontal guides
+    for (frac, label) in [(1.0_f32, "100%"), (0.5, "50%"), (0.0, "0%")] {
+        let y = plot.bottom() - plot.height() * frac;
         painter.text(
-            Pos2::new(x, plot_bottom + 6.0),
-            align,
+            Pos2::new(plot.left() - 6.0, y),
+            Align2::RIGHT_CENTER,
             label,
-            FontId::monospace(12.5),
+            FontId::monospace(11.0),
             TEXT_DIM,
+        );
+        let line_col = if frac == 0.0 {
+            HAIRLINE
+        } else {
+            Color32::from_rgb(20, 20, 27)
+        };
+        painter.line_segment(
+            [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+            Stroke::new(1.0_f32, line_col),
         );
     }
 
-    let max_points = crate::monitor::HISTORY_CAPACITY.max(2) as f32;
-    let dx = rect.width() / (max_points - 1.0);
+    let count = history.len();
+    if count >= 2 {
+        let max_points = crate::monitor::HISTORY_CAPACITY.max(2) as f32;
+        let dx = plot.width() / (max_points - 1.0);
+        let start_x = plot.right() - dx * (count as f32 - 1.0);
 
-    let plot_trace = |hist: &HistoryBuffer, color: Color32, width: f32| -> Vec<Pos2> {
-        let count = hist.len();
-        if count < 2 {
-            return Vec::new();
-        }
-        let start_x = rect.right() - dx * (count as f32 - 1.0);
-        let pts: Vec<Pos2> = hist
+        let pts: Vec<Pos2> = history
             .iter()
             .enumerate()
             .map(|(i, val)| {
                 let x = start_x + i as f32 * dx;
-                let y = plot_bottom - (val / 100.0).clamp(0.0, 1.0) * plot_h;
+                let y = plot.bottom() - (val / 100.0).clamp(0.0, 1.0) * plot.height();
                 Pos2::new(x, y)
             })
             .collect();
-        painter.add(Shape::line(pts.clone(), Stroke::new(width, color)));
-        if let Some(&last) = pts.last() {
-            painter.circle_filled(last, 2.5, color);
+
+        // Soft vertical gradient fill under the line so the level is immediately readable
+        let fill_top = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 52);
+        let fill_bot = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 4);
+        let mut mesh = Mesh::default();
+        for (idx, pt) in pts.iter().enumerate() {
+            mesh.colored_vertex(*pt, fill_top);
+            mesh.colored_vertex(Pos2::new(pt.x, plot.bottom()), fill_bot);
+            if idx + 1 < pts.len() {
+                let i = (idx * 2) as u32;
+                mesh.add_triangle(i, i + 1, i + 2);
+                mesh.add_triangle(i + 1, i + 3, i + 2);
+            }
         }
-        pts
-    };
+        painter.add(Shape::mesh(mesh));
+        painter.add(Shape::line(pts.clone(), Stroke::new(2.0_f32, color)));
 
-    let mem_pts = plot_trace(mem_history, IRA_LILAC, 1.4);
-    let gpu_pts = if has_gpu {
-        plot_trace(gpu_history, IRA_RED, 1.7)
-    } else {
-        Vec::new()
-    };
-    let cpu_pts = plot_trace(cpu_history, IRA_VIOLET_HI, 1.8);
+        if let Some(&last) = pts.last() {
+            painter.circle_filled(last, 3.0, color);
+        }
 
-    // Interactive crosshair readout
-    if let Some(hover_pos) = response.hover_pos()
-        && !cpu_pts.is_empty()
-    {
-        let cpu_vals: Vec<f32> = cpu_history.iter().collect();
-        let gpu_vals: Vec<f32> = gpu_history.iter().collect();
-        let mem_vals: Vec<f32> = mem_history.iter().collect();
-        if let Some((idx, &pt)) = cpu_pts.iter().enumerate().min_by(|(_, a), (_, b)| {
-            (a.x - hover_pos.x)
-                .abs()
-                .partial_cmp(&(b.x - hover_pos.x).abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        }) {
-            painter.line_segment(
-                [Pos2::new(pt.x, plot_top), Pos2::new(pt.x, plot_bottom)],
-                Stroke::new(1.0_f32, HAIRLINE),
-            );
-            painter.circle_filled(pt, 3.0, IRA_VIOLET_HI);
-            if let Some(&gpt) = gpu_pts.get(idx) {
-                painter.circle_filled(gpt, 2.8, IRA_RED);
+        if let Some(hover_pos) = response.hover_pos() {
+            let vals: Vec<f32> = history.iter().collect();
+            if let Some((idx, &pt)) = pts.iter().enumerate().min_by(|(_, a), (_, b)| {
+                (a.x - hover_pos.x)
+                    .abs()
+                    .partial_cmp(&(b.x - hover_pos.x).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }) {
+                painter.line_segment(
+                    [Pos2::new(pt.x, plot.top()), Pos2::new(pt.x, plot.bottom())],
+                    Stroke::new(1.0_f32, HAIRLINE),
+                );
+                painter.circle_filled(pt, 3.5, Color32::WHITE);
+                painter.text(
+                    Pos2::new(plot.right(), plot.top()),
+                    Align2::RIGHT_TOP,
+                    format!("{:.1}%", vals[idx]),
+                    FontId::monospace(12.5),
+                    TEXT,
+                );
             }
-            if let Some(&mpt) = mem_pts.get(idx) {
-                painter.circle_filled(mpt, 2.5, IRA_LILAC);
-            }
-            let mem_v = mem_vals.get(idx).copied().unwrap_or(0.0);
-            let readout = if has_gpu {
-                let gpu_v = gpu_vals.get(idx).copied().unwrap_or(0.0);
-                format!("CPU {:4.1}%   GPU {:4.1}%   RAM {:4.1}%", cpu_vals[idx], gpu_v, mem_v)
-            } else {
-                format!("CPU {:4.1}%   RAM {:4.1}%", cpu_vals[idx], mem_v)
-            };
-            painter.text(
-                Pos2::new(rect.right(), rect.top()),
-                Align2::RIGHT_TOP,
-                readout,
-                FontId::monospace(13.5),
-                TEXT,
-            );
         }
     }
 }
