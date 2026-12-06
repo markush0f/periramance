@@ -51,12 +51,15 @@ pub fn load_logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
 
 pub fn apply_ira_theme(ctx: &egui::Context) {
     install_system_fonts(ctx);
-    ctx.set_zoom_factor(1.22);
 
     let mut style = (*ctx.style()).clone();
+    style.text_styles.insert(egui::TextStyle::Body, FontId::proportional(15.0));
+    style.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
+    style.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(14.0));
+    style.text_styles.insert(egui::TextStyle::Small, FontId::proportional(13.5));
     style.spacing.item_spacing = Vec2::new(10.0, 8.0);
-    style.spacing.button_padding = Vec2::new(8.0, 4.0);
-    style.spacing.interact_size.y = 24.0;
+    style.spacing.button_padding = Vec2::new(8.0, 5.0);
+    style.spacing.interact_size.y = 26.0;
 
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG;
@@ -188,10 +191,10 @@ pub fn draw_core_vu_meter(ui: &mut egui::Ui, cores: &[f32]) {
         if idx >= 0 && (idx as usize) < cores.len() {
             let i = idx as usize;
             painter.text(
-                Pos2::new(rect.right(), rect.top() - 14.0),
+                Pos2::new(rect.right(), rect.top() - 16.0),
                 Align2::RIGHT_TOP,
                 format!("C{i:02} {:.0}%", cores[i]),
-                FontId::monospace(10.5),
+                FontId::monospace(13.0),
                 IRA_LILAC,
             );
         }
@@ -245,7 +248,7 @@ pub fn draw_oscilloscope(
             Pos2::new(x, plot_bottom + 6.0),
             align,
             label,
-            FontId::monospace(10.0),
+            FontId::monospace(12.5),
             TEXT_DIM,
         );
     }
@@ -303,7 +306,7 @@ pub fn draw_oscilloscope(
                 Pos2::new(rect.right(), rect.top()),
                 Align2::RIGHT_TOP,
                 format!("CPU {:4.1}%   RAM {:4.1}%", cpu_vals[idx], mem_v),
-                FontId::monospace(11.0),
+                FontId::monospace(13.5),
                 TEXT,
             );
         }

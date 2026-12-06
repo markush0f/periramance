@@ -126,7 +126,7 @@ fn render_top_bar(
         ui.add_space(4.0);
         ui.label(
             RichText::new("PERIRAMANCE")
-                .size(13.0)
+                .size(16.0)
                 .monospace()
                 .strong()
                 .color(TEXT),
@@ -162,7 +162,7 @@ fn render_top_bar(
             let pause_col = if state.paused { IRA_RED } else { TEXT_DIM };
             if ui
                 .add(
-                    Button::new(RichText::new(pause_label).size(11.0).monospace().color(pause_col))
+                    Button::new(RichText::new(pause_label).size(13.5).monospace().color(pause_col))
                         .fill(Color32::TRANSPARENT),
                 )
                 .clicked()
@@ -176,7 +176,7 @@ fn render_top_bar(
                 let col = if active { IRA_VIOLET_HI } else { TEXT_DIM };
                 if ui
                     .add(
-                        Button::new(RichText::new(format!("{sec}S")).size(11.0).monospace().color(col))
+                        Button::new(RichText::new(format!("{sec}S")).size(13.5).monospace().color(col))
                             .fill(Color32::TRANSPARENT),
                     )
                     .clicked()
@@ -198,7 +198,7 @@ fn tab_link(
     let selected = *active_tab == target;
     let color = if selected { TEXT } else { TEXT_DIM };
     let resp = ui.add(
-        Button::new(RichText::new(label).size(11.5).monospace().strong().color(color))
+        Button::new(RichText::new(label).size(14.0).monospace().strong().color(color))
             .fill(Color32::TRANSPARENT),
     );
     if selected {
@@ -252,14 +252,14 @@ fn render_overview(
             // CPU Zone
             cols[0].vertical(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("CPU").size(11.0).monospace().color(TEXT_DIM));
+                    ui.label(RichText::new("CPU").size(13.5).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!(
                                 "LOAD {:.2} {:.2} {:.2}",
                                 snapshot.load_avg.0, snapshot.load_avg.1, snapshot.load_avg.2
                             ))
-                            .size(10.5)
+                            .size(13.0)
                             .monospace()
                             .color(TEXT_DIM),
                         );
@@ -289,11 +289,11 @@ fn render_overview(
             cols[1].vertical(|ui| {
                 let mem_pct = snapshot.memory_percent();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("MEMORIA").size(11.0).monospace().color(TEXT_DIM));
+                    ui.label(RichText::new("MEMORIA").size(13.5).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!("SWAP {:.0}%", snapshot.swap_percent()))
-                                .size(10.5)
+                                .size(13.0)
                                 .monospace()
                                 .color(TEXT_DIM),
                         );
@@ -319,7 +319,7 @@ fn render_overview(
                         format_bytes(snapshot.used_memory),
                         format_bytes(snapshot.total_memory)
                     ))
-                    .size(11.5)
+                    .size(14.0)
                     .monospace()
                     .color(TEXT_DIM),
                 );
@@ -329,7 +329,7 @@ fn render_overview(
                         format_bytes(snapshot.used_swap),
                         format_bytes(snapshot.total_swap)
                     ))
-                    .size(10.5)
+                    .size(13.0)
                     .monospace()
                     .color(TEXT_DIM),
                 );
@@ -346,7 +346,7 @@ fn render_overview(
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("ALMACENAMIENTO")
-                            .size(11.0)
+                            .size(13.5)
                             .monospace()
                             .color(TEXT_DIM),
                     );
@@ -354,7 +354,7 @@ fn render_overview(
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
                                 RichText::new(&d.mount_point)
-                                    .size(10.5)
+                                    .size(13.0)
                                     .monospace()
                                     .color(TEXT_DIM),
                             );
@@ -388,14 +388,14 @@ fn render_overview(
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(&disk.mount_point)
-                                .size(11.0)
+                                .size(13.5)
                                 .monospace()
                                 .color(TEXT),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
                                 RichText::new(format!("{} libres", format_bytes(disk.free_bytes())))
-                                    .size(10.5)
+                                    .size(13.0)
                                     .monospace()
                                     .color(TEXT_DIM),
                             );
@@ -415,14 +415,14 @@ fn render_overview(
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("TRAZA EN VIVO · 60S")
-                    .size(11.0)
+                    .size(13.5)
                     .monospace()
                     .color(TEXT_DIM),
             );
             ui.add_space(16.0);
-            ui.label(RichText::new("— CPU").size(11.0).monospace().color(IRA_VIOLET_HI));
+            ui.label(RichText::new("— CPU").size(13.5).monospace().color(IRA_VIOLET_HI));
             ui.add_space(8.0);
-            ui.label(RichText::new("— RAM").size(11.0).monospace().color(IRA_LILAC));
+            ui.label(RichText::new("— RAM").size(13.5).monospace().color(IRA_LILAC));
         });
         ui.add_space(6.0);
         theme::draw_oscilloscope(ui, cpu_history, mem_history);
@@ -435,7 +435,7 @@ fn render_overview(
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("MAYOR CONSUMO AHORA")
-                    .size(11.0)
+                    .size(13.5)
                     .monospace()
                     .color(TEXT_DIM),
             );
@@ -444,7 +444,7 @@ fn render_overview(
                     .add(
                         Button::new(
                             RichText::new("VER TODOS →")
-                                .size(11.0)
+                                .size(13.5)
                                 .monospace()
                                 .color(IRA_VIOLET_HI),
                         )
@@ -484,7 +484,7 @@ fn render_overview(
                     if !protected
                         && ui
                             .add(
-                                Button::new(RichText::new("CERRAR").size(10.5).monospace().color(IRA_RED))
+                                Button::new(RichText::new("CERRAR").size(13.0).monospace().color(IRA_RED))
                                     .fill(Color32::TRANSPARENT),
                             )
                             .clicked()
@@ -495,7 +495,7 @@ fn render_overview(
                             reason: None,
                         });
                     } else if protected {
-                        ui.label(RichText::new("SYS").size(10.0).monospace().color(TEXT_DIM));
+                        ui.label(RichText::new("SYS").size(12.5).monospace().color(TEXT_DIM));
                     }
                     ui.end_row();
                 }
@@ -560,11 +560,11 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
             .num_columns(6)
             .spacing([24.0, 8.0])
             .show(ui, |ui| {
-                ui.label(RichText::new("PID").size(10.5).monospace().color(TEXT_DIM));
-                ui.label(RichText::new("PROCESO").size(10.5).monospace().color(TEXT_DIM));
-                ui.label(RichText::new("CPU").size(10.5).monospace().color(TEXT_DIM));
-                ui.label(RichText::new("RAM").size(10.5).monospace().color(TEXT_DIM));
-                ui.label(RichText::new("ESTADO").size(10.5).monospace().color(TEXT_DIM));
+                ui.label(RichText::new("PID").size(13.0).monospace().color(TEXT_DIM));
+                ui.label(RichText::new("PROCESO").size(13.0).monospace().color(TEXT_DIM));
+                ui.label(RichText::new("CPU").size(13.0).monospace().color(TEXT_DIM));
+                ui.label(RichText::new("RAM").size(13.0).monospace().color(TEXT_DIM));
+                ui.label(RichText::new("ESTADO").size(13.0).monospace().color(TEXT_DIM));
                 ui.label("");
                 ui.end_row();
 
@@ -593,7 +593,7 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
                     };
                     if ui
                         .add(
-                            Button::new(RichText::new(label).size(10.5).monospace().color(col))
+                            Button::new(RichText::new(label).size(13.0).monospace().color(col))
                                 .fill(Color32::TRANSPARENT),
                         )
                         .clicked()
@@ -622,7 +622,7 @@ fn render_suggestions(
         ui.vertical(|ui| {
             ui.label(
                 RichText::new("RAM RECUPERABLE ESTIMADA")
-                    .size(11.0)
+                    .size(13.5)
                     .monospace()
                     .color(TEXT_DIM),
             );
@@ -662,7 +662,7 @@ fn render_suggestions(
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&item.process.name).size(14.5).strong().color(TEXT));
+                        ui.label(RichText::new(&item.process.name).size(16.0).strong().color(TEXT));
                         ui.label(
                             RichText::new(format!("PID {}", item.process.pid))
                                 .monospace()
@@ -678,7 +678,7 @@ fn render_suggestions(
                         .add(
                             Button::new(
                                 RichText::new("CERRAR")
-                                    .size(11.0)
+                                    .size(13.5)
                                     .monospace()
                                     .strong()
                                     .color(IRA_RED),
@@ -758,7 +758,7 @@ fn render_kill_modal(
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new("⚠ PROCESO CRÍTICO DEL SISTEMA — PUEDE INESTABILIZAR TU SESIÓN.")
-                        .size(11.0)
+                        .size(13.0)
                         .monospace()
                         .strong()
                         .color(IRA_RED),
@@ -769,7 +769,7 @@ fn render_kill_modal(
             ui.horizontal(|ui| {
                 if ui
                     .add(
-                        Button::new(RichText::new("CANCELAR").size(11.0).monospace().color(TEXT_DIM))
+                        Button::new(RichText::new("CANCELAR").size(13.0).monospace().color(TEXT_DIM))
                             .fill(Color32::TRANSPARENT),
                     )
                     .clicked()
@@ -781,7 +781,7 @@ fn render_kill_modal(
                     .add(
                         Button::new(
                             RichText::new("CERRAR (SIGTERM)")
-                                .size(11.0)
+                                .size(13.0)
                                 .monospace()
                                 .strong()
                                 .color(Color32::WHITE),
@@ -800,7 +800,7 @@ fn render_kill_modal(
                     .add(
                         Button::new(
                             RichText::new("FORZAR (SIGKILL)")
-                                .size(11.0)
+                                .size(13.0)
                                 .monospace()
                                 .strong()
                                 .color(Color32::WHITE),
@@ -829,7 +829,7 @@ fn sort_link(ui: &mut egui::Ui, state: &mut UiState, col: SortColumn, label: &st
     let color = if active { IRA_VIOLET_HI } else { TEXT_DIM };
     if ui
         .add(
-            Button::new(RichText::new(text).size(11.0).monospace().color(color))
+            Button::new(RichText::new(text).size(13.5).monospace().color(color))
                 .fill(Color32::TRANSPARENT),
         )
         .clicked()
