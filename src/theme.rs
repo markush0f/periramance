@@ -1,29 +1,26 @@
-use std::f32::consts::TAU;
+use std::path::Path;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Frame, Margin, Mesh, Pos2, Rect, RichText, Shape,
-    Stroke, Vec2,
+    self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect,
+    Shape, Stroke, Vec2,
 };
 
 use crate::monitor::HistoryBuffer;
 
-// Minimalist deep dark neutrals (separation by tone, not borders)
-pub const BG_CANVAS: Color32 = Color32::from_rgb(11, 11, 15); // #0b0b0f
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(15, 15, 21); // #0f0f15
-pub const BG_SURFACE: Color32 = Color32::from_rgb(20, 20, 28); // #14141c
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(28, 28, 39); // #1c1c27
-pub const HAIRLINE: Color32 = Color32::from_rgb(38, 38, 52); // Modal-only subtle hairline
+// Matte technical dark canvas — zero cards, structure via 1px hairlines
+pub const BG: Color32 = Color32::from_rgb(10, 10, 13); // #0a0a0d
+pub const BG_SUBTLE: Color32 = Color32::from_rgb(16, 16, 21); // #101015 (hover/modal)
+pub const HAIRLINE: Color32 = Color32::from_rgb(28, 28, 36); // #1c1c24
+pub const TRACK: Color32 = Color32::from_rgb(24, 24, 32); // #181820
 
-// Exact IRA logo accents (used sparingly for details)
-pub const VIOLET: Color32 = Color32::from_rgb(118, 68, 217); // #7644d9
-pub const VIOLET_BRIGHT: Color32 = Color32::from_rgb(154, 108, 255); // #9a6cff
-pub const LILAC: Color32 = Color32::from_rgb(204, 178, 229); // #ccb2e5
-pub const CORAL_RED: Color32 = Color32::from_rgb(236, 56, 60); // #ec383c
-pub const EMERALD: Color32 = Color32::from_rgb(74, 222, 128);
-pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
+pub const TEXT: Color32 = Color32::from_rgb(242, 242, 246);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(112, 112, 128);
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 244, 248);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(126, 126, 148);
+// Exact IRA logo accents — reserved strictly for telemetry traces, active line, and alerts
+pub const IRA_VIOLET: Color32 = Color32::from_rgb(118, 68, 217); // #7644d9
+pub const IRA_VIOLET_HI: Color32 = Color32::from_rgb(156, 112, 255); // #9c70ff
+pub const IRA_LILAC: Color32 = Color32::from_rgb(204, 178, 229); // #ccb2e5
+pub const IRA_RED: Color32 = Color32::from_rgb(236, 56, 60); // #ec383c
 
 const LOGO_PNG: &[u8] = include_bytes!("../assets/ira-logo-192.png");
 
@@ -53,212 +50,261 @@ pub fn load_logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
 }
 
 pub fn apply_ira_theme(ctx: &egui::Context) {
+    install_system_fonts(ctx);
+
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = Vec2::new(12.0, 10.0);
-    style.spacing.button_padding = Vec2::new(12.0, 6.0);
-    style.spacing.interact_size.y = 28.0;
+    style.spacing.item_spacing = Vec2::new(10.0, 8.0);
+    style.spacing.button_padding = Vec2::new(8.0, 4.0);
+    style.spacing.interact_size.y = 24.0;
 
     let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = BG_CANVAS;
-    visuals.window_fill = BG_SURFACE;
-    visuals.extreme_bg_color = BG_CANVAS;
-    visuals.faint_bg_color = Color32::from_rgb(16, 16, 23);
-    visuals.override_text_color = Some(TEXT_PRIMARY);
+    visuals.panel_fill = BG;
+    visuals.window_fill = BG_SUBTLE;
+    visuals.extreme_bg_color = BG;
+    visuals.faint_bg_color = BG;
+    visuals.override_text_color = Some(TEXT);
 
-    visuals.window_corner_radius = CornerRadius::same(14);
+    // Crisp architectural corners (2px) and zero borders on routine widgets
+    visuals.window_corner_radius = CornerRadius::same(2);
     visuals.window_stroke = Stroke::new(1.0_f32, HAIRLINE);
 
-    visuals.selection.bg_fill = VIOLET;
+    visuals.selection.bg_fill = IRA_VIOLET;
     visuals.selection.stroke = Stroke::NONE;
 
-    // Borderless flat widgets everywhere
-    visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
+    visuals.widgets.noninteractive.bg_fill = BG;
     visuals.widgets.noninteractive.bg_stroke = Stroke::NONE;
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(2);
 
-    visuals.widgets.inactive.bg_fill = BG_ELEVATED;
-    visuals.widgets.inactive.weak_bg_fill = BG_ELEVATED;
+    visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+    visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_DIM);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(2);
 
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 38, 54);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(38, 38, 54);
+    visuals.widgets.hovered.bg_fill = BG_SUBTLE;
+    visuals.widgets.hovered.weak_bg_fill = BG_SUBTLE;
     visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(2);
 
-    visuals.widgets.active.bg_fill = VIOLET;
-    visuals.widgets.active.weak_bg_fill = VIOLET;
+    visuals.widgets.active.bg_fill = IRA_VIOLET;
+    visuals.widgets.active.weak_bg_fill = IRA_VIOLET;
     visuals.widgets.active.bg_stroke = Stroke::NONE;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.corner_radius = CornerRadius::same(2);
 
     style.visuals = visuals;
     ctx.set_style(style);
 }
 
-pub fn surface_frame() -> Frame {
-    Frame::new()
-        .fill(BG_SURFACE)
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(18))
-        .stroke(Stroke::NONE)
-}
+fn install_system_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    let sans_path = Path::new("/usr/share/fonts/opentype/fira/FiraSans-Regular.otf");
+    let mono_path = Path::new("/usr/share/fonts/opentype/fira/FiraMono-Regular.otf");
 
-pub fn pill_badge(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
-    Frame::new()
-        .fill(bg)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).strong().color(fg));
-        });
-}
-
-pub fn usage_color(pct: f32) -> Color32 {
-    if pct >= 82.0 {
-        CORAL_RED
-    } else if pct >= 60.0 {
-        AMBER
-    } else {
-        VIOLET_BRIGHT
-    }
-}
-
-pub fn draw_slim_bar(ui: &mut egui::Ui, pct: f32, width: f32, height: f32, fill: Color32) {
-    let frac = (pct / 100.0).clamp(0.0, 1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
-    let painter = ui.painter();
-    let radius = CornerRadius::same((height * 0.5).round() as u8);
-
-    painter.rect_filled(rect, radius, BG_ELEVATED);
-    if frac > 0.005 {
-        let filled = Rect::from_min_size(rect.min, Vec2::new((rect.width() * frac).max(height), height));
-        painter.rect_filled(filled, radius, fill);
-    }
-}
-
-pub fn draw_radial_gauge(
-    ui: &mut egui::Ui,
-    pct: f32,
-    title: &str,
-    subtitle: &str,
-    accent: Color32,
-) {
-    let clamped = pct.clamp(0.0, 100.0);
-    let size = Vec2::new(76.0, 76.0);
-
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let painter = ui.painter();
-        let center = rect.center();
-        let radius = rect.width().min(rect.height()) * 0.42;
-        let stroke_w = 5.5_f32;
-
-        painter.circle_stroke(center, radius, Stroke::new(stroke_w, BG_ELEVATED));
-
-        let frac = clamped / 100.0;
-        if frac > 0.005 {
-            let segments = (48.0 * frac).ceil().max(6.0) as usize;
-            let start = -TAU * 0.25;
-            let sweep = TAU * frac;
-            let points: Vec<Pos2> = (0..=segments)
-                .map(|i| {
-                    let angle = start + sweep * (i as f32 / segments as f32);
-                    Pos2::new(
-                        center.x + radius * angle.cos(),
-                        center.y + radius * angle.sin(),
-                    )
-                })
-                .collect();
-            painter.add(Shape::line(points, Stroke::new(stroke_w, accent)));
+    if let Ok(bytes) = std::fs::read(sans_path) {
+        fonts
+            .font_data
+            .insert("fira_sans".to_string(), FontData::from_owned(bytes).into());
+        if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+            fam.insert(0, "fira_sans".to_string());
         }
+    }
 
-        painter.text(
-            center,
-            Align2::CENTER_CENTER,
-            format!("{clamped:.0}%"),
-            FontId::proportional(15.5),
-            TEXT_PRIMARY,
-        );
+    if let Ok(bytes) = std::fs::read(mono_path) {
+        fonts
+            .font_data
+            .insert("fira_mono".to_string(), FontData::from_owned(bytes).into());
+        if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
+            fam.insert(0, "fira_mono".to_string());
+        }
+    }
 
-        ui.add_space(6.0);
-        ui.vertical(|ui| {
-            ui.add_space(12.0);
-            ui.label(RichText::new(title).size(14.5).strong().color(TEXT_PRIMARY));
-            ui.label(RichText::new(subtitle).size(12.0).color(TEXT_MUTED));
-        });
-    });
+    ctx.set_fonts(fonts);
 }
 
-pub fn draw_area_sparkline(ui: &mut egui::Ui, history: &HistoryBuffer, color: Color32) {
-    let desired = Vec2::new(ui.available_width(), 96.0);
+pub fn metric_color(pct: f32) -> Color32 {
+    if pct >= 82.0 {
+        IRA_RED
+    } else if pct >= 60.0 {
+        IRA_LILAC
+    } else {
+        IRA_VIOLET_HI
+    }
+}
+
+pub fn draw_hairline_h(ui: &mut egui::Ui) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), egui::Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left(), rect.center().y),
+            Pos2::new(rect.right(), rect.center().y),
+        ],
+        Stroke::new(1.0_f32, HAIRLINE),
+    );
+}
+
+pub fn draw_thin_bar(ui: &mut egui::Ui, pct: f32, width: f32, color: Color32) {
+    let frac = (pct / 100.0).clamp(0.0, 1.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 3.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::ZERO, TRACK);
+    if frac > 0.002 {
+        let filled = Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, 3.0));
+        painter.rect_filled(filled, CornerRadius::ZERO, color);
+    }
+}
+
+/// Hardware VU-meter style vertical equalizer bars for per-core CPU telemetry.
+pub fn draw_core_vu_meter(ui: &mut egui::Ui, cores: &[f32]) {
+    let desired = Vec2::new(ui.available_width(), 44.0);
+    let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    let painter = ui.painter();
+    let n = cores.len().max(1);
+    let gap = 3.0_f32;
+    let bar_w = ((rect.width() - gap * (n.saturating_sub(1) as f32)) / n as f32).max(2.0);
+
+    for (i, &usage) in cores.iter().enumerate() {
+        let x = rect.left() + i as f32 * (bar_w + gap);
+        let track_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(bar_w, rect.height()));
+        painter.rect_filled(track_rect, CornerRadius::ZERO, TRACK);
+
+        let h = (usage / 100.0).clamp(0.0, 1.0) * rect.height();
+        if h >= 1.0 {
+            let fill_rect = Rect::from_min_size(
+                Pos2::new(x, rect.bottom() - h),
+                Vec2::new(bar_w, h),
+            );
+            let col = if usage >= 80.0 { IRA_RED } else { IRA_VIOLET };
+            painter.rect_filled(fill_rect, CornerRadius::ZERO, col);
+        }
+    }
+
+    if let Some(pos) = response.hover_pos() {
+        let idx = ((pos.x - rect.left()) / (bar_w + gap)).floor() as isize;
+        if idx >= 0 && (idx as usize) < cores.len() {
+            let i = idx as usize;
+            painter.text(
+                Pos2::new(rect.right(), rect.top() - 14.0),
+                Align2::RIGHT_TOP,
+                format!("C{i:02} {:.0}%", cores[i]),
+                FontId::monospace(10.5),
+                IRA_LILAC,
+            );
+        }
+    }
+}
+
+/// Precision dual-trace oscilloscope plotting CPU (IRA violet) and RAM (IRA lilac).
+pub fn draw_oscilloscope(
+    ui: &mut egui::Ui,
+    cpu_history: &HistoryBuffer,
+    mem_history: &HistoryBuffer,
+) {
+    let desired = Vec2::new(ui.available_width(), 150.0);
     let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter();
 
-    // Borderless, ultra-clean chart area
-    let count = history.len();
-    if count >= 2 {
-        let max_points = crate::monitor::HISTORY_CAPACITY.max(2) as f32;
-        let dx = rect.width() / (max_points - 1.0);
-        let start_x = rect.right() - dx * (count as f32 - 1.0);
-        let base_y = rect.bottom() - 2.0;
+    let plot_bottom = rect.bottom() - 18.0;
+    let plot_top = rect.top() + 6.0;
+    let plot_h = (plot_bottom - plot_top).max(10.0);
 
-        let points: Vec<Pos2> = history
+    // Subtle baseline + 50% reference hairline
+    let mid_y = plot_bottom - plot_h * 0.5;
+    painter.line_segment(
+        [Pos2::new(rect.left(), mid_y), Pos2::new(rect.right(), mid_y)],
+        Stroke::new(1.0_f32, Color32::from_rgb(19, 19, 25)),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left(), plot_bottom),
+            Pos2::new(rect.right(), plot_bottom),
+        ],
+        Stroke::new(1.0_f32, HAIRLINE),
+    );
+
+    // Axis ticks (-60s .. 0s)
+    for (frac, label) in [(0.0, "-60s"), (0.25, "-45s"), (0.5, "-30s"), (0.75, "-15s"), (1.0, "0s")]
+    {
+        let x = rect.left() + rect.width() * frac;
+        painter.line_segment(
+            [Pos2::new(x, plot_bottom), Pos2::new(x, plot_bottom + 4.0)],
+            Stroke::new(1.0_f32, HAIRLINE),
+        );
+        let align = if frac == 0.0 {
+            Align2::LEFT_TOP
+        } else if frac == 1.0 {
+            Align2::RIGHT_TOP
+        } else {
+            Align2::CENTER_TOP
+        };
+        painter.text(
+            Pos2::new(x, plot_bottom + 6.0),
+            align,
+            label,
+            FontId::monospace(10.0),
+            TEXT_DIM,
+        );
+    }
+
+    let max_points = crate::monitor::HISTORY_CAPACITY.max(2) as f32;
+    let dx = rect.width() / (max_points - 1.0);
+
+    let plot_trace = |hist: &HistoryBuffer, color: Color32, width: f32| -> Vec<Pos2> {
+        let count = hist.len();
+        if count < 2 {
+            return Vec::new();
+        }
+        let start_x = rect.right() - dx * (count as f32 - 1.0);
+        let pts: Vec<Pos2> = hist
             .iter()
             .enumerate()
             .map(|(i, val)| {
                 let x = start_x + i as f32 * dx;
-                let y = base_y - (val / 100.0).clamp(0.0, 1.0) * (rect.height() - 10.0);
+                let y = plot_bottom - (val / 100.0).clamp(0.0, 1.0) * plot_h;
                 Pos2::new(x, y)
             })
             .collect();
-
-        let fill_top = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 48);
-        let fill_bottom = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
-        let mut mesh = Mesh::default();
-
-        for (idx, pt) in points.iter().enumerate() {
-            mesh.colored_vertex(*pt, fill_top);
-            mesh.colored_vertex(Pos2::new(pt.x, base_y), fill_bottom);
-            if idx + 1 < points.len() {
-                let i = (idx * 2) as u32;
-                mesh.add_triangle(i, i + 1, i + 2);
-                mesh.add_triangle(i + 1, i + 3, i + 2);
-            }
+        painter.add(Shape::line(pts.clone(), Stroke::new(width, color)));
+        if let Some(&last) = pts.last() {
+            painter.circle_filled(last, 2.5, color);
         }
-        painter.add(Shape::mesh(mesh));
+        pts
+    };
 
-        painter.add(Shape::line(points.clone(), Stroke::new(2.0_f32, color)));
-        if let Some(&last) = points.last() {
-            let glow = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 75);
-            painter.circle_filled(last, 5.5, glow);
-            painter.circle_filled(last, 2.5, Color32::WHITE);
-        }
+    let mem_pts = plot_trace(mem_history, IRA_LILAC, 1.4);
+    let cpu_pts = plot_trace(cpu_history, IRA_VIOLET_HI, 1.8);
 
-        if let Some(hover_pos) = response.hover_pos() {
-            let vals: Vec<f32> = history.iter().collect();
-            if let Some((idx, &pt)) = points.iter().enumerate().min_by(|(_, a), (_, b)| {
-                (a.x - hover_pos.x)
-                    .abs()
-                    .partial_cmp(&(b.x - hover_pos.x).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }) {
-                painter.line_segment(
-                    [Pos2::new(pt.x, rect.top() + 2.0), Pos2::new(pt.x, base_y)],
-                    Stroke::new(1.0_f32, HAIRLINE),
-                );
-                painter.circle_filled(pt, 3.5, color);
-                painter.text(
-                    Pos2::new(rect.left() + 4.0, rect.top() + 4.0),
-                    Align2::LEFT_TOP,
-                    format!("{:.1}%", vals[idx]),
-                    FontId::proportional(11.5),
-                    LILAC,
-                );
+    // Interactive crosshair readout
+    if let Some(hover_pos) = response.hover_pos()
+        && !cpu_pts.is_empty()
+    {
+        let cpu_vals: Vec<f32> = cpu_history.iter().collect();
+        let mem_vals: Vec<f32> = mem_history.iter().collect();
+        if let Some((idx, &pt)) = cpu_pts.iter().enumerate().min_by(|(_, a), (_, b)| {
+            (a.x - hover_pos.x)
+                .abs()
+                .partial_cmp(&(b.x - hover_pos.x).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }) {
+            painter.line_segment(
+                [Pos2::new(pt.x, plot_top), Pos2::new(pt.x, plot_bottom)],
+                Stroke::new(1.0_f32, HAIRLINE),
+            );
+            painter.circle_filled(pt, 3.0, IRA_VIOLET_HI);
+            if let Some(&mpt) = mem_pts.get(idx) {
+                painter.circle_filled(mpt, 2.5, IRA_LILAC);
             }
+            let mem_v = mem_vals.get(idx).copied().unwrap_or(0.0);
+            painter.text(
+                Pos2::new(rect.right(), rect.top()),
+                Align2::RIGHT_TOP,
+                format!("CPU {:4.1}%   RAM {:4.1}%", cpu_vals[idx], mem_v),
+                FontId::monospace(11.0),
+                TEXT,
+            );
         }
     }
 }
