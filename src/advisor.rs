@@ -163,6 +163,7 @@ mod tests {
             global_cpu: 20.0,
             per_core_cpu: vec![20.0],
             load_avg: (0.5, 0.5, 0.5),
+            gpu: None,
             used_memory: 4 * 1024 * 1024 * 1024,
             total_memory: 16 * 1024 * 1024 * 1024,
             used_swap: 0,

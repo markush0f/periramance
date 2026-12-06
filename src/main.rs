@@ -57,6 +57,7 @@ impl eframe::App for PeriramanceApp {
             &mut self.ui_state,
             &self.snapshot,
             &self.monitor.cpu_history,
+            &self.monitor.gpu_history,
             &self.monitor.mem_history,
             &self.suggestions,
         ) {

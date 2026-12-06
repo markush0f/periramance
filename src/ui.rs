@@ -69,6 +69,7 @@ pub fn render(
     state: &mut UiState,
     snapshot: &SystemSnapshot,
     cpu_history: &HistoryBuffer,
+    gpu_history: &HistoryBuffer,
     mem_history: &HistoryBuffer,
     suggestions: &[SuggestedProcess],
 ) -> Option<UiAction> {
@@ -100,7 +101,7 @@ pub fn render(
 
             match state.active_tab {
                 ActiveTab::Overview => {
-                    render_overview(ui, state, snapshot, cpu_history, mem_history)
+                    render_overview(ui, state, snapshot, cpu_history, gpu_history, mem_history)
                 }
                 ActiveTab::Processes => render_processes(ui, state, snapshot),
                 ActiveTab::Suggestions => render_suggestions(ui, state, snapshot, suggestions),
@@ -244,24 +245,22 @@ fn render_overview(
     state: &mut UiState,
     snapshot: &SystemSnapshot,
     cpu_history: &HistoryBuffer,
+    gpu_history: &HistoryBuffer,
     mem_history: &HistoryBuffer,
 ) {
     egui::ScrollArea::vertical().show(ui, |ui| {
-        // 1. Editorial Hero Metrics Row (3 flat zones, zero cards)
-        ui.columns(3, |cols| {
+        // 1. Editorial Hero Metrics Row (4 flat zones: CPU, GPU, RAM, Storage)
+        ui.columns(4, |cols| {
             // CPU Zone
             cols[0].vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("CPU").size(13.5).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!(
-                                "LOAD {:.2} {:.2} {:.2}",
-                                snapshot.load_avg.0, snapshot.load_avg.1, snapshot.load_avg.2
-                            ))
-                            .size(13.0)
-                            .monospace()
-                            .color(TEXT_DIM),
+                            RichText::new(format!("LOAD {:.2}", snapshot.load_avg.0))
+                                .size(13.0)
+                                .monospace()
+                                .color(TEXT_DIM),
                         );
                     });
                 });
@@ -285,8 +284,68 @@ fn render_overview(
                 theme::draw_core_vu_meter(ui, &snapshot.per_core_cpu);
             });
 
-            // Memory Zone
+            // GPU Zone
             cols[1].vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("GPU").size(13.5).monospace().color(TEXT_DIM));
+                    if let Some(gpu) = &snapshot.gpu
+                        && let Some(temp) = gpu.temp_celsius
+                    {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{temp:.0}°C"))
+                                    .size(13.0)
+                                    .monospace()
+                                    .color(if temp >= 80.0 { IRA_RED } else { TEXT_DIM }),
+                            );
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+                if let Some(gpu) = &snapshot.gpu {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{:04.1}", gpu.usage_percent))
+                                .size(44.0)
+                                .monospace()
+                                .strong()
+                                .color(TEXT),
+                        );
+                        ui.label(RichText::new("%").size(18.0).monospace().color(IRA_RED));
+                    });
+                    ui.add_space(8.0);
+                    theme::draw_thin_bar(ui, gpu.vram_percent(), ui.available_width(), IRA_RED);
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "VRAM {} / {}",
+                            format_bytes(gpu.vram_used_bytes),
+                            format_bytes(gpu.vram_total_bytes)
+                        ))
+                        .size(13.0)
+                        .monospace()
+                        .color(TEXT_DIM),
+                    );
+                    ui.label(
+                        RichText::new(&gpu.name)
+                            .size(12.5)
+                            .monospace()
+                            .color(TEXT_DIM),
+                    );
+                } else {
+                    ui.label(RichText::new("N/A").size(44.0).monospace().color(TEXT_DIM));
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Sin telemetría GPU")
+                            .size(13.0)
+                            .monospace()
+                            .color(TEXT_DIM),
+                    );
+                }
+            });
+
+            // Memory Zone
+            cols[2].vertical(|ui| {
                 let mem_pct = snapshot.memory_percent();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("MEMORIA").size(13.5).monospace().color(TEXT_DIM));
@@ -315,11 +374,11 @@ fn render_overview(
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(format!(
-                        "{}  /  {}",
+                        "{} / {}",
                         format_bytes(snapshot.used_memory),
                         format_bytes(snapshot.total_memory)
                     ))
-                    .size(14.0)
+                    .size(13.0)
                     .monospace()
                     .color(TEXT_DIM),
                 );
@@ -329,14 +388,14 @@ fn render_overview(
                         format_bytes(snapshot.used_swap),
                         format_bytes(snapshot.total_swap)
                     ))
-                    .size(13.0)
+                    .size(12.5)
                     .monospace()
                     .color(TEXT_DIM),
                 );
             });
 
             // Storage Zone
-            cols[2].vertical(|ui| {
+            cols[3].vertical(|ui| {
                 let primary = snapshot
                     .disks
                     .iter()
@@ -411,7 +470,7 @@ fn render_overview(
         theme::draw_hairline_h(ui);
         ui.add_space(14.0);
 
-        // 2. Dual-Trace Oscilloscope
+        // 2. 3-Trace Oscilloscope (CPU, GPU, RAM)
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("TRAZA EN VIVO · 60S")
@@ -421,11 +480,21 @@ fn render_overview(
             );
             ui.add_space(16.0);
             ui.label(RichText::new("— CPU").size(13.5).monospace().color(IRA_VIOLET_HI));
+            if snapshot.gpu.is_some() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("— GPU").size(13.5).monospace().color(IRA_RED));
+            }
             ui.add_space(8.0);
             ui.label(RichText::new("— RAM").size(13.5).monospace().color(IRA_LILAC));
         });
         ui.add_space(6.0);
-        theme::draw_oscilloscope(ui, cpu_history, mem_history);
+        theme::draw_oscilloscope(
+            ui,
+            cpu_history,
+            gpu_history,
+            mem_history,
+            snapshot.gpu.is_some(),
+        );
 
         ui.add_space(18.0);
         theme::draw_hairline_h(ui);

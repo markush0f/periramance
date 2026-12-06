@@ -1,4 +1,7 @@
 use std::collections::{HashSet, VecDeque};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use sysinfo::{
     CpuRefreshKind, Disks, MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessStatus,
     ProcessesToUpdate, RefreshKind, Signal, System, UpdateKind,
@@ -69,10 +72,29 @@ pub struct ProcessEntry {
 }
 
 #[derive(Clone, Debug)]
+pub struct GpuMetrics {
+    pub name: String,
+    pub usage_percent: f32,
+    pub vram_used_bytes: u64,
+    pub vram_total_bytes: u64,
+    pub temp_celsius: Option<f32>,
+}
+
+impl GpuMetrics {
+    pub fn vram_percent(&self) -> f32 {
+        if self.vram_total_bytes == 0 {
+            return 0.0;
+        }
+        (self.vram_used_bytes as f64 / self.vram_total_bytes as f64 * 100.0) as f32
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct SystemSnapshot {
     pub global_cpu: f32,
     pub per_core_cpu: Vec<f32>,
     pub load_avg: (f64, f64, f64),
+    pub gpu: Option<GpuMetrics>,
     pub used_memory: u64,
     pub total_memory: u64,
     pub used_swap: u64,
@@ -103,7 +125,9 @@ pub struct SystemMonitor {
     sys: System,
     disks: Disks,
     pub cpu_history: HistoryBuffer,
+    pub gpu_history: HistoryBuffer,
     pub mem_history: HistoryBuffer,
+    gpu_shared: Arc<Mutex<Option<GpuMetrics>>>,
     tick_count: u64,
     cached_disks: Vec<DiskEntry>,
     self_pid: u32,
@@ -126,12 +150,27 @@ impl SystemMonitor {
             .map(|u| **u);
 
         let cached_disks = collect_disks(&disks);
+        let gpu_shared = Arc::new(Mutex::new(read_gpu_metrics()));
+        let gpu_bg = Arc::clone(&gpu_shared);
+
+        // Background thread prevents nvidia-smi (~20ms) from ever stalling the UI thread.
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(1500));
+                let sample = read_gpu_metrics();
+                if let Ok(mut guard) = gpu_bg.lock() {
+                    *guard = sample;
+                }
+            }
+        });
 
         Self {
             sys,
             disks,
             cpu_history: HistoryBuffer::new(HISTORY_CAPACITY),
+            gpu_history: HistoryBuffer::new(HISTORY_CAPACITY),
             mem_history: HistoryBuffer::new(HISTORY_CAPACITY),
+            gpu_shared,
             tick_count: 0,
             cached_disks,
             self_pid,
@@ -165,7 +204,10 @@ impl SystemMonitor {
         let total_swap = self.sys.total_swap();
         let used_swap = self.sys.used_swap();
 
+        let gpu = self.gpu_shared.lock().ok().and_then(|g| g.clone());
         self.cpu_history.push(global_cpu);
+        self.gpu_history
+            .push(gpu.as_ref().map(|g| g.usage_percent).unwrap_or(0.0));
         let mem_pct = if total_memory > 0 {
             (used_memory as f64 / total_memory as f64 * 100.0) as f32
         } else {
@@ -198,6 +240,7 @@ impl SystemMonitor {
             global_cpu,
             per_core_cpu,
             load_avg: (load.one, load.five, load.fifteen),
+            gpu,
             used_memory,
             total_memory,
             used_swap,
@@ -291,6 +334,79 @@ fn collect_disks(disks: &Disks) -> Vec<DiskEntry> {
     entries
 }
 
+pub fn parse_nvidia_smi_line(line: &str) -> Option<GpuMetrics> {
+    let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let name = parts[0]
+        .trim_start_matches("NVIDIA ")
+        .trim_start_matches("GeForce ")
+        .to_string();
+    let usage_percent = parts[1].parse::<f32>().ok()?.clamp(0.0, 100.0);
+    let vram_used_mib = parts[2].parse::<u64>().ok()?;
+    let vram_total_mib = parts[3].parse::<u64>().ok()?;
+    let temp_celsius = parts.get(4).and_then(|s| s.parse::<f32>().ok());
+
+    Some(GpuMetrics {
+        name,
+        usage_percent,
+        vram_used_bytes: vram_used_mib * 1024 * 1024,
+        vram_total_bytes: vram_total_mib * 1024 * 1024,
+        temp_celsius,
+    })
+}
+
+fn read_gpu_metrics() -> Option<GpuMetrics> {
+    if let Some(nv) = read_nvidia_gpu() {
+        return Some(nv);
+    }
+    read_amd_sysfs_gpu()
+}
+
+fn read_nvidia_gpu() -> Option<GpuMetrics> {
+    let output = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines().next().and_then(parse_nvidia_smi_line)
+}
+
+fn read_amd_sysfs_gpu() -> Option<GpuMetrics> {
+    for card in 0..4 {
+        let base = format!("/sys/class/drm/card{card}/device");
+        let Ok(busy_str) = std::fs::read_to_string(format!("{base}/gpu_busy_percent")) else {
+            continue;
+        };
+        let Ok(usage_percent) = busy_str.trim().parse::<f32>() else {
+            continue;
+        };
+        let vram_used_bytes = std::fs::read_to_string(format!("{base}/mem_info_vram_used"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let vram_total_bytes = std::fs::read_to_string(format!("{base}/mem_info_vram_total"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        return Some(GpuMetrics {
+            name: format!("AMD GPU card{card}"),
+            usage_percent: usage_percent.clamp(0.0, 100.0),
+            vram_used_bytes,
+            vram_total_bytes,
+            temp_celsius: None,
+        });
+    }
+    None
+}
+
 pub fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
@@ -342,5 +458,16 @@ mod tests {
         assert!(!should_include_disk("/snap/core/123", "squashfs", 50_000));
         assert!(!should_include_disk("/run/user/1000", "tmpfs", 50_000));
         assert!(!should_include_disk("/mnt/empty", "ext4", 0));
+    }
+
+    #[test]
+    fn parses_nvidia_smi_csv_line() {
+        let gpu = parse_nvidia_smi_line("NVIDIA GeForce RTX 5060 Laptop GPU, 25, 1406, 8151, 65")
+            .expect("valid nvidia-smi line");
+        assert_eq!(gpu.name, "RTX 5060 Laptop GPU");
+        assert_eq!(gpu.usage_percent, 25.0);
+        assert_eq!(gpu.vram_used_bytes, 1406 * 1024 * 1024);
+        assert_eq!(gpu.vram_total_bytes, 8151 * 1024 * 1024);
+        assert_eq!(gpu.temp_celsius, Some(65.0));
     }
 }

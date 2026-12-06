@@ -201,11 +201,13 @@ pub fn draw_core_vu_meter(ui: &mut egui::Ui, cores: &[f32]) {
     }
 }
 
-/// Precision dual-trace oscilloscope plotting CPU (IRA violet) and RAM (IRA lilac).
+/// Precision 3-trace oscilloscope plotting CPU (IRA violet), GPU (IRA red), and RAM (IRA lilac).
 pub fn draw_oscilloscope(
     ui: &mut egui::Ui,
     cpu_history: &HistoryBuffer,
+    gpu_history: &HistoryBuffer,
     mem_history: &HistoryBuffer,
+    has_gpu: bool,
 ) {
     let desired = Vec2::new(ui.available_width(), 150.0);
     let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::hover());
@@ -279,6 +281,11 @@ pub fn draw_oscilloscope(
     };
 
     let mem_pts = plot_trace(mem_history, IRA_LILAC, 1.4);
+    let gpu_pts = if has_gpu {
+        plot_trace(gpu_history, IRA_RED, 1.7)
+    } else {
+        Vec::new()
+    };
     let cpu_pts = plot_trace(cpu_history, IRA_VIOLET_HI, 1.8);
 
     // Interactive crosshair readout
@@ -286,6 +293,7 @@ pub fn draw_oscilloscope(
         && !cpu_pts.is_empty()
     {
         let cpu_vals: Vec<f32> = cpu_history.iter().collect();
+        let gpu_vals: Vec<f32> = gpu_history.iter().collect();
         let mem_vals: Vec<f32> = mem_history.iter().collect();
         if let Some((idx, &pt)) = cpu_pts.iter().enumerate().min_by(|(_, a), (_, b)| {
             (a.x - hover_pos.x)
@@ -298,14 +306,23 @@ pub fn draw_oscilloscope(
                 Stroke::new(1.0_f32, HAIRLINE),
             );
             painter.circle_filled(pt, 3.0, IRA_VIOLET_HI);
+            if let Some(&gpt) = gpu_pts.get(idx) {
+                painter.circle_filled(gpt, 2.8, IRA_RED);
+            }
             if let Some(&mpt) = mem_pts.get(idx) {
                 painter.circle_filled(mpt, 2.5, IRA_LILAC);
             }
             let mem_v = mem_vals.get(idx).copied().unwrap_or(0.0);
+            let readout = if has_gpu {
+                let gpu_v = gpu_vals.get(idx).copied().unwrap_or(0.0);
+                format!("CPU {:4.1}%   GPU {:4.1}%   RAM {:4.1}%", cpu_vals[idx], gpu_v, mem_v)
+            } else {
+                format!("CPU {:4.1}%   RAM {:4.1}%", cpu_vals[idx], mem_v)
+            };
             painter.text(
                 Pos2::new(rect.right(), rect.top()),
                 Align2::RIGHT_TOP,
-                format!("CPU {:4.1}%   RAM {:4.1}%", cpu_vals[idx], mem_v),
+                readout,
                 FontId::monospace(13.5),
                 TEXT,
             );
