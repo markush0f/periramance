@@ -176,7 +176,7 @@ fn render_top_bar(
     disk_count: usize,
 ) {
     ui.horizontal(|ui| {
-        ui.image((logo.id(), Vec2::splat(32.0)));
+        ui.image((logo.id(), Vec2::splat(48.0)));
         ui.add_space(4.0);
         ui.label(
             RichText::new("PERIRAMANCE")
