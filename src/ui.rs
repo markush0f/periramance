@@ -19,13 +19,14 @@ pub enum ActiveTab {
     Storage,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortColumn {
     Cpu,
     Gpu,
     Memory,
     Name,
     Pid,
+    Status,
 }
 
 #[derive(Clone)]
@@ -51,8 +52,8 @@ pub struct UiState {
     pub only_my_processes: bool,
     pub group_processes: bool,
     pub expanded_groups: HashSet<String>,
-    pub sort_col: SortColumn,
-    pub sort_desc: bool,
+    /// None = default order (RAM desc); Some((col, true)) = desc ↓; Some((col, false)) = asc ↑
+    pub sort: Option<(SortColumn, bool)>,
     pub pending_kill: Option<PendingKill>,
     pub status_banner: Option<(bool, String)>,
 }
@@ -67,11 +68,20 @@ impl Default for UiState {
             only_my_processes: true,
             group_processes: true,
             expanded_groups: HashSet::new(),
-            sort_col: SortColumn::Memory,
-            sort_desc: true,
+            sort: None,
             pending_kill: None,
             status_banner: None,
         }
+    }
+}
+
+impl UiState {
+    pub fn toggle_sort(&mut self, col: SortColumn) {
+        self.sort = match self.sort {
+            Some((c, true)) if c == col => Some((col, false)),
+            Some((c, false)) if c == col => None,
+            _ => Some((col, true)),
+        };
     }
 }
 
@@ -293,10 +303,10 @@ fn render_overview(
     monitor: &SystemMonitor,
 ) {
     egui::ScrollArea::vertical().show(ui, |ui| {
-        // 1. Editorial Hero Row (3 aligned columns: CPU, GPU, MEMORIA)
-        ui.columns(3, |cols| {
+        // 1. Editorial Hero Row (3 clearly separated columns: CPU | GPU | MEMORIA)
+        let hero_resp = ui.columns(3, |cols| {
             // CPU
-            cols[0].vertical(|ui| {
+            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[0], |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("CPU").size(13.5).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -344,7 +354,7 @@ fn render_overview(
             });
 
             // GPU
-            cols[1].vertical(|ui| {
+            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[1], |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("GPU").size(13.5).monospace().color(TEXT_DIM));
                     if let Some(gpu) = &snapshot.gpu {
@@ -416,7 +426,7 @@ fn render_overview(
             });
 
             // RAM
-            cols[2].vertical(|ui| {
+            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[2], |ui| {
                 let mem_pct = snapshot.memory_percent();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("MEMORIA").size(13.5).monospace().color(TEXT_DIM));
@@ -468,16 +478,19 @@ fn render_overview(
                     .color(TEXT_DIM),
                 );
             });
+
+            (cols[0].min_rect(), cols[1].min_rect(), cols[2].min_rect())
         });
+        draw_column_dividers(ui, &[hero_resp.0, hero_resp.1, hero_resp.2]);
 
         ui.add_space(18.0);
         theme::draw_hairline_h(ui);
         ui.add_space(14.0);
 
-        // 2. Three Enriched Charts (CPU avg/peak/temp/GHz, GPU + VRAM/W/temp, RAM in real GiB)
-        ui.columns(3, |cols| {
+        // 2. Three Enriched Charts (separated with matching vertical hairlines)
+        let charts_resp = ui.columns(3, |cols| {
             // CPU Chart
-            cols[0].vertical(|ui| {
+            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[0], |ui| {
                 let (avg, peak) = monitor.cpu_history.stats();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("CPU · 60S").size(13.0).monospace().color(TEXT_DIM));
@@ -506,7 +519,7 @@ fn render_overview(
             });
 
             // GPU Chart (GPU % + VRAM % secondary trace)
-            cols[1].vertical(|ui| {
+            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[1], |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("GPU + VRAM").size(13.0).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -543,7 +556,7 @@ fn render_overview(
             });
 
             // RAM Chart with REAL GiB Y-axis
-            cols[2].vertical(|ui| {
+            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[2], |ui| {
                 let total_gib = (snapshot.total_memory as f64 / (1024.0 * 1024.0 * 1024.0)) as f32;
                 let half_gib = total_gib * 0.5;
                 ui.horizontal(|ui| {
@@ -578,7 +591,10 @@ fn render_overview(
                     },
                 );
             });
+
+            (cols[0].min_rect(), cols[1].min_rect(), cols[2].min_rect())
         });
+        draw_column_dividers(ui, &[charts_resp.0, charts_resp.1, charts_resp.2]);
 
         ui.add_space(18.0);
         theme::draw_hairline_h(ui);
@@ -613,10 +629,10 @@ fn render_overview(
 
         let all_refs: Vec<&ProcessEntry> = snapshot.processes.iter().collect();
         let mut groups = build_groups(all_refs, snapshot.self_pid);
-        groups.sort_by(|a, b| b.total_mem.cmp(&a.total_mem));
+        sort_groups(&mut groups, state.sort);
 
         let row_w = ui.available_width();
-        render_process_header_row(ui, row_w);
+        render_process_header_row(ui, row_w, state);
         for group in groups.into_iter().take(6) {
             render_group_rows(
                 ui,
@@ -925,24 +941,35 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut state.search_query)
-                .desired_width(240.0)
+                .desired_width(260.0)
                 .hint_text("Filtrar nombre, ruta o PID..."),
         );
         ui.add_space(8.0);
         ui.checkbox(&mut state.only_my_processes, "Solo míos");
         ui.checkbox(&mut state.group_processes, "Agrupar");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            sort_link(ui, state, SortColumn::Pid, "PID");
-            sort_link(ui, state, SortColumn::Name, "NOMBRE");
-            sort_link(ui, state, SortColumn::Gpu, "GPU");
-            sort_link(ui, state, SortColumn::Cpu, "CPU");
-            sort_link(ui, state, SortColumn::Memory, "RAM");
-        });
+        if state.sort.is_some() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        Button::new(
+                            RichText::new("RESTABLECER ORDEN")
+                                .size(12.0)
+                                .monospace()
+                                .color(TEXT_DIM),
+                        )
+                        .fill(Color32::TRANSPARENT),
+                    )
+                    .clicked()
+                {
+                    state.sort = None;
+                }
+            });
+        }
     });
 
     ui.add_space(12.0);
     let row_w = ui.available_width();
-    render_process_header_row(ui, row_w);
+    render_process_header_row(ui, row_w, state);
 
     let query = state.search_query.trim().to_ascii_lowercase();
     let mut rows: Vec<&ProcessEntry> = snapshot
@@ -966,30 +993,7 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
 
     if state.group_processes {
         let mut groups = build_groups(rows, snapshot.self_pid);
-        groups.sort_by(|a, b| {
-            let ord = match state.sort_col {
-                SortColumn::Cpu => a
-                    .total_cpu
-                    .partial_cmp(&b.total_cpu)
-                    .unwrap_or(std::cmp::Ordering::Equal),
-                SortColumn::Gpu => a
-                    .total_gpu_vram
-                    .cmp(&b.total_gpu_vram)
-                    .then_with(|| {
-                        a.total_gpu_pct
-                            .partial_cmp(&b.total_gpu_pct)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    }),
-                SortColumn::Memory => a.total_mem.cmp(&b.total_mem),
-                SortColumn::Name => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
-                SortColumn::Pid => a
-                    .members
-                    .first()
-                    .map(|p| p.pid)
-                    .cmp(&b.members.first().map(|p| p.pid)),
-            };
-            if state.sort_desc { ord.reverse() } else { ord }
-        });
+        sort_groups(&mut groups, state.sort);
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             let scroll_w = ui.available_width();
@@ -1005,29 +1009,7 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
             }
         });
     } else {
-        rows.sort_by(|a, b| {
-            let ord = match state.sort_col {
-                SortColumn::Cpu => a
-                    .cpu_usage
-                    .partial_cmp(&b.cpu_usage)
-                    .unwrap_or(std::cmp::Ordering::Equal),
-                SortColumn::Gpu => a
-                    .gpu_vram_bytes
-                    .cmp(&b.gpu_vram_bytes)
-                    .then_with(|| {
-                        a.gpu_percent
-                            .partial_cmp(&b.gpu_percent)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    }),
-                SortColumn::Memory => a.memory_bytes.cmp(&b.memory_bytes),
-                SortColumn::Name => a
-                    .display_name
-                    .to_ascii_lowercase()
-                    .cmp(&b.display_name.to_ascii_lowercase()),
-                SortColumn::Pid => a.pid.cmp(&b.pid),
-            };
-            if state.sort_desc { ord.reverse() } else { ord }
-        });
+        sort_rows(&mut rows, state.sort);
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             let scroll_w = ui.available_width();
@@ -1043,6 +1025,73 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
             }
         });
     }
+}
+
+fn draw_column_dividers(ui: &mut egui::Ui, rects: &[Rect]) {
+    if rects.len() < 2 {
+        return;
+    }
+    let top = rects.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
+    let bottom = rects.iter().map(|r| r.bottom()).fold(f32::NEG_INFINITY, f32::max);
+    let painter = ui.painter();
+    for pair in rects.windows(2) {
+        let x = (pair[0].right() + pair[1].left()) * 0.5;
+        painter.line_segment(
+            [Pos2::new(x, top + 2.0), Pos2::new(x, bottom - 2.0)],
+            Stroke::new(1.0_f32, HAIRLINE),
+        );
+    }
+}
+
+fn sort_groups(groups: &mut [ProcessGroup<'_>], sort: Option<(SortColumn, bool)>) {
+    let (col, desc) = sort.unwrap_or((SortColumn::Memory, true));
+    groups.sort_by(|a, b| {
+        let ord = match col {
+            SortColumn::Cpu => a
+                .total_cpu
+                .partial_cmp(&b.total_cpu)
+                .unwrap_or(std::cmp::Ordering::Equal),
+            SortColumn::Gpu => a.total_gpu_vram.cmp(&b.total_gpu_vram).then_with(|| {
+                a.total_gpu_pct
+                    .partial_cmp(&b.total_gpu_pct)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+            SortColumn::Memory => a.total_mem.cmp(&b.total_mem),
+            SortColumn::Name => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+            SortColumn::Pid => a
+                .members
+                .first()
+                .map(|p| p.pid)
+                .cmp(&b.members.first().map(|p| p.pid)),
+            SortColumn::Status => a.members.len().cmp(&b.members.len()),
+        };
+        if desc { ord.reverse() } else { ord }
+    });
+}
+
+fn sort_rows(rows: &mut [&ProcessEntry], sort: Option<(SortColumn, bool)>) {
+    let (col, desc) = sort.unwrap_or((SortColumn::Memory, true));
+    rows.sort_by(|a, b| {
+        let ord = match col {
+            SortColumn::Cpu => a
+                .cpu_usage
+                .partial_cmp(&b.cpu_usage)
+                .unwrap_or(std::cmp::Ordering::Equal),
+            SortColumn::Gpu => a.gpu_vram_bytes.cmp(&b.gpu_vram_bytes).then_with(|| {
+                a.gpu_percent
+                    .partial_cmp(&b.gpu_percent)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+            SortColumn::Memory => a.memory_bytes.cmp(&b.memory_bytes),
+            SortColumn::Name => a
+                .display_name
+                .to_ascii_lowercase()
+                .cmp(&b.display_name.to_ascii_lowercase()),
+            SortColumn::Pid => a.pid.cmp(&b.pid),
+            SortColumn::Status => a.status_label.cmp(&b.status_label),
+        };
+        if desc { ord.reverse() } else { ord }
+    });
 }
 
 struct TableCols {
@@ -1111,29 +1160,46 @@ fn format_gpu_cell(pct: f32, vram: u64) -> (String, Color32) {
     }
 }
 
-fn render_process_header_row(ui: &mut egui::Ui, row_w: f32) {
+fn header_sort_button(ui: &mut egui::Ui, state: &mut UiState, col: SortColumn, label: &str) {
+    let (text, color) = match state.sort {
+        Some((c, true)) if c == col => (format!("{label} ↓"), IRA_VIOLET_HI),
+        Some((c, false)) if c == col => (format!("{label} ↑"), IRA_VIOLET_HI),
+        _ => (label.to_string(), TEXT_DIM),
+    };
+    if ui
+        .add(
+            Button::new(RichText::new(text).size(12.5).monospace().strong().color(color))
+                .fill(Color32::TRANSPARENT),
+        )
+        .clicked()
+    {
+        state.toggle_sort(col);
+    }
+}
+
+fn render_process_header_row(ui: &mut egui::Ui, row_w: f32, state: &mut UiState) {
     let cols = compute_cols(row_w);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, 26.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, 28.0), egui::Sense::hover());
     let left = Layout::left_to_right(Align::Center);
     let right = Layout::right_to_left(Align::Center);
 
     cell(ui, rect, cols.pid, left, |ui| {
-        ui.label(RichText::new("PID").size(12.5).monospace().color(TEXT_DIM));
+        header_sort_button(ui, state, SortColumn::Pid, "PID");
     });
     cell(ui, rect, cols.name, left, |ui| {
-        ui.label(RichText::new("PROCESO").size(12.5).monospace().color(TEXT_DIM));
+        header_sort_button(ui, state, SortColumn::Name, "PROCESO");
     });
     cell(ui, rect, cols.cpu, right, |ui| {
-        ui.label(RichText::new("CPU").size(12.5).monospace().color(TEXT_DIM));
+        header_sort_button(ui, state, SortColumn::Cpu, "CPU");
     });
     cell(ui, rect, cols.gpu, right, |ui| {
-        ui.label(RichText::new("GPU").size(12.5).monospace().color(TEXT_DIM));
+        header_sort_button(ui, state, SortColumn::Gpu, "GPU");
     });
     cell(ui, rect, cols.ram, right, |ui| {
-        ui.label(RichText::new("RAM").size(12.5).monospace().color(TEXT_DIM));
+        header_sort_button(ui, state, SortColumn::Memory, "RAM");
     });
     cell(ui, rect, cols.status, right, |ui| {
-        ui.label(RichText::new("ESTADO").size(12.5).monospace().color(TEXT_DIM));
+        header_sort_button(ui, state, SortColumn::Status, "ESTADO");
     });
     theme::draw_hairline_h(ui);
 }
@@ -1520,26 +1586,19 @@ fn render_kill_modal(
         });
 }
 
-fn sort_link(ui: &mut egui::Ui, state: &mut UiState, col: SortColumn, label: &str) {
-    let active = state.sort_col == col;
-    let text = if active {
-        format!("{label} {}", if state.sort_desc { "↓" } else { "↑" })
-    } else {
-        label.to_string()
-    };
-    let color = if active { IRA_VIOLET_HI } else { TEXT_DIM };
-    if ui
-        .add(
-            Button::new(RichText::new(text).size(13.5).monospace().color(color))
-                .fill(Color32::TRANSPARENT),
-        )
-        .clicked()
-    {
-        if active {
-            state.sort_desc = !state.sort_desc;
-        } else {
-            state.sort_col = col;
-            state.sort_desc = true;
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sort_toggle_cycles_desc_asc_reset() {
+        let mut state = UiState::default();
+        assert_eq!(state.sort, None);
+        state.toggle_sort(SortColumn::Gpu);
+        assert_eq!(state.sort, Some((SortColumn::Gpu, true)));
+        state.toggle_sort(SortColumn::Gpu);
+        assert_eq!(state.sort, Some((SortColumn::Gpu, false)));
+        state.toggle_sort(SortColumn::Gpu);
+        assert_eq!(state.sort, None);
     }
 }
