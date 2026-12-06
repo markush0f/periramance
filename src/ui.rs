@@ -1,6 +1,6 @@
 use eframe::egui::{
-    self, Align2, Button, Color32, CornerRadius, Frame, Margin, Pos2, RichText, Stroke,
-    TextureHandle, Vec2,
+    self, Align, Align2, Button, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect,
+    RichText, Stroke, TextureHandle, UiBuilder, Vec2,
 };
 
 use crate::advisor::is_protected;
@@ -544,9 +544,10 @@ fn render_overview(
         let mut top: Vec<&ProcessEntry> = snapshot.processes.iter().collect();
         top.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
 
-        render_process_header_row(ui);
+        let row_w = ui.available_width();
+        render_process_header_row(ui, row_w);
         for proc in top.into_iter().take(6) {
-            render_process_row(ui, proc, snapshot.self_pid, &mut state.pending_kill);
+            render_process_row(ui, row_w, proc, snapshot.self_pid, &mut state.pending_kill);
         }
     });
 }
@@ -569,7 +570,8 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
     });
 
     ui.add_space(12.0);
-    render_process_header_row(ui);
+    let row_w = ui.available_width();
+    render_process_header_row(ui, row_w);
 
     let query = state.search_query.trim().to_ascii_lowercase();
     let mut rows: Vec<&ProcessEntry> = snapshot
@@ -603,108 +605,143 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
     });
 
     egui::ScrollArea::vertical().show(ui, |ui| {
+        let scroll_w = ui.available_width();
         for proc in rows.into_iter().take(250) {
-            render_process_row(ui, proc, snapshot.self_pid, &mut state.pending_kill);
+            render_process_row(ui, scroll_w, proc, snapshot.self_pid, &mut state.pending_kill);
         }
     });
 }
 
-fn render_process_header_row(ui: &mut egui::Ui) {
-    let total_w = ui.available_width();
-    let pid_w = 88.0;
-    let cpu_w = 100.0;
-    let ram_w = 120.0;
-    let status_w = 100.0;
-    let action_w = 90.0;
-    let name_w = (total_w - pid_w - cpu_w - ram_w - status_w - action_w - 40.0).max(120.0);
+struct TableCols {
+    pid: (f32, f32),
+    name: (f32, f32),
+    cpu: (f32, f32),
+    ram: (f32, f32),
+    status: (f32, f32),
+    action: (f32, f32),
+}
 
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [pid_w, 22.0],
-            egui::Label::new(RichText::new("PID").size(12.5).monospace().color(TEXT_DIM)),
-        );
-        ui.add_sized(
-            [name_w, 22.0],
-            egui::Label::new(RichText::new("PROCESO").size(12.5).monospace().color(TEXT_DIM)),
-        );
-        ui.add_sized(
-            [cpu_w, 22.0],
-            egui::Label::new(RichText::new("CPU").size(12.5).monospace().color(TEXT_DIM)),
-        );
-        ui.add_sized(
-            [ram_w, 22.0],
-            egui::Label::new(RichText::new("RAM").size(12.5).monospace().color(TEXT_DIM)),
-        );
-        ui.add_sized(
-            [status_w, 22.0],
-            egui::Label::new(RichText::new("ESTADO").size(12.5).monospace().color(TEXT_DIM)),
-        );
-        ui.add_sized([action_w, 22.0], egui::Label::new(""));
+fn compute_cols(total_w: f32) -> TableCols {
+    let pid_w = 84.0;
+    let cpu_w = 90.0;
+    let ram_w = 116.0;
+    let status_w = 92.0;
+    let action_w = 84.0;
+    let gap = 12.0;
+    let fixed = pid_w + cpu_w + ram_w + status_w + action_w + gap * 5.0;
+    let name_w = (total_w - fixed).max(120.0);
+
+    let x0 = 0.0;
+    let x1 = x0 + pid_w + gap;
+    let x2 = x1 + name_w + gap;
+    let x3 = x2 + cpu_w + gap;
+    let x4 = x3 + ram_w + gap;
+    let x5 = x4 + status_w + gap;
+
+    TableCols {
+        pid: (x0, pid_w),
+        name: (x1, name_w),
+        cpu: (x2, cpu_w),
+        ram: (x3, ram_w),
+        status: (x4, status_w),
+        action: (x5, action_w),
+    }
+}
+
+fn cell(
+    ui: &mut egui::Ui,
+    row_rect: Rect,
+    (x, w): (f32, f32),
+    layout: Layout,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let rect = Rect::from_min_size(
+        Pos2::new(row_rect.left() + x, row_rect.top()),
+        Vec2::new(w, row_rect.height()),
+    );
+    ui.scope_builder(UiBuilder::new().max_rect(rect).layout(layout), add_contents);
+}
+
+fn render_process_header_row(ui: &mut egui::Ui, row_w: f32) {
+    let cols = compute_cols(row_w);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, 26.0), egui::Sense::hover());
+    let left = Layout::left_to_right(Align::Center);
+    let right = Layout::right_to_left(Align::Center);
+
+    cell(ui, rect, cols.pid, left, |ui| {
+        ui.label(RichText::new("PID").size(12.5).monospace().color(TEXT_DIM));
+    });
+    cell(ui, rect, cols.name, left, |ui| {
+        ui.label(RichText::new("PROCESO").size(12.5).monospace().color(TEXT_DIM));
+    });
+    cell(ui, rect, cols.cpu, right, |ui| {
+        ui.label(RichText::new("CPU").size(12.5).monospace().color(TEXT_DIM));
+    });
+    cell(ui, rect, cols.ram, right, |ui| {
+        ui.label(RichText::new("RAM").size(12.5).monospace().color(TEXT_DIM));
+    });
+    cell(ui, rect, cols.status, right, |ui| {
+        ui.label(RichText::new("ESTADO").size(12.5).monospace().color(TEXT_DIM));
     });
     theme::draw_hairline_h(ui);
 }
 
 fn render_process_row(
     ui: &mut egui::Ui,
+    row_w: f32,
     proc: &ProcessEntry,
     self_pid: u32,
     pending_kill: &mut Option<PendingKill>,
 ) {
     let protected = is_protected(proc, self_pid);
-    let total_w = ui.available_width();
-    let pid_w = 88.0;
-    let cpu_w = 100.0;
-    let ram_w = 120.0;
-    let status_w = 100.0;
-    let action_w = 90.0;
-    let name_w = (total_w - pid_w - cpu_w - ram_w - status_w - action_w - 40.0).max(120.0);
+    let cols = compute_cols(row_w);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 34.0), egui::Sense::hover());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, BG_SUBTLE);
+    }
 
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [pid_w, 24.0],
-            egui::Label::new(
-                RichText::new(proc.pid.to_string())
-                    .size(13.5)
-                    .monospace()
-                    .color(TEXT_DIM),
-            ),
-        );
-        ui.add_sized(
-            [name_w, 24.0],
-            egui::Label::new(RichText::new(&proc.name).size(14.5).color(TEXT)).truncate(),
-        );
-        ui.add_sized(
-            [cpu_w, 24.0],
-            egui::Label::new(
-                RichText::new(format!("{:5.1}%", proc.cpu_usage))
-                    .size(13.5)
-                    .monospace()
-                    .color(theme::metric_color(proc.cpu_usage)),
-            ),
-        );
-        ui.add_sized(
-            [ram_w, 24.0],
-            egui::Label::new(
-                RichText::new(format_bytes(proc.memory_bytes))
-                    .size(13.5)
-                    .monospace()
-                    .color(TEXT),
-            ),
-        );
-        ui.add_sized(
-            [status_w, 24.0],
-            egui::Label::new(RichText::new(&proc.status_label).size(13.5).color(TEXT_DIM)),
-        );
+    let left = Layout::left_to_right(Align::Center);
+    let right = Layout::right_to_left(Align::Center);
 
+    cell(ui, rect, cols.pid, left, |ui| {
+        ui.label(
+            RichText::new(proc.pid.to_string())
+                .size(13.5)
+                .monospace()
+                .color(TEXT_DIM),
+        );
+    });
+    cell(ui, rect, cols.name, left, |ui| {
+        ui.add(egui::Label::new(RichText::new(&proc.name).size(14.5).color(TEXT)).truncate());
+    });
+    cell(ui, rect, cols.cpu, right, |ui| {
+        ui.label(
+            RichText::new(format!("{:.1}%", proc.cpu_usage))
+                .size(13.5)
+                .monospace()
+                .color(theme::metric_color(proc.cpu_usage)),
+        );
+    });
+    cell(ui, rect, cols.ram, right, |ui| {
+        ui.label(
+            RichText::new(format_bytes(proc.memory_bytes))
+                .size(13.5)
+                .monospace()
+                .color(TEXT),
+        );
+    });
+    cell(ui, rect, cols.status, right, |ui| {
+        ui.label(RichText::new(&proc.status_label).size(13.5).color(TEXT_DIM));
+    });
+    cell(ui, rect, cols.action, right, |ui| {
         let (label, col) = if protected {
             ("SISTEMA", TEXT_DIM)
         } else {
             ("CERRAR", IRA_RED)
         };
         if ui
-            .add_sized(
-                [action_w, 24.0],
+            .add(
                 Button::new(RichText::new(label).size(13.0).monospace().color(col))
                     .fill(Color32::TRANSPARENT),
             )
@@ -716,8 +753,14 @@ fn render_process_row(
             });
         }
     });
-    ui.add_space(3.0);
-    theme::draw_hairline_h(ui);
+
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left(), rect.bottom()),
+            Pos2::new(rect.right(), rect.bottom()),
+        ],
+        Stroke::new(1.0_f32, HAIRLINE),
+    );
 }
 
 fn render_kill_modal(

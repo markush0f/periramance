@@ -220,6 +220,8 @@ impl SystemMonitor {
             .sys
             .processes()
             .values()
+            // Exclude OS threads (e.g. ThreadPoolForeg) that duplicate parent RSS
+            .filter(|p| p.thread_kind().is_none())
             .map(|p| {
                 let status = p.status();
                 ProcessEntry {
