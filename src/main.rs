@@ -1,5 +1,6 @@
 mod advisor;
 mod monitor;
+mod theme;
 mod ui;
 
 use std::time::{Duration, Instant};
@@ -11,6 +12,7 @@ use monitor::{SystemMonitor, SystemSnapshot};
 use ui::{UiAction, UiState};
 
 struct PeriramanceApp {
+    logo: egui::TextureHandle,
     monitor: SystemMonitor,
     snapshot: SystemSnapshot,
     suggestions: Vec<SuggestedProcess>,
@@ -19,12 +21,14 @@ struct PeriramanceApp {
 }
 
 impl PeriramanceApp {
-    fn new() -> Self {
+    fn new(ctx: &egui::Context) -> Self {
+        let logo = theme::load_logo_texture(ctx);
         let mut monitor = SystemMonitor::new();
         let snapshot = monitor.refresh();
         let suggestions = suggest_closable(&snapshot);
 
         Self {
+            logo,
             monitor,
             snapshot,
             suggestions,
@@ -49,6 +53,7 @@ impl eframe::App for PeriramanceApp {
 
         if let Some(action) = ui::render(
             ctx,
+            &self.logo,
             &mut self.ui_state,
             &self.snapshot,
             &self.monitor.cpu_history,
@@ -80,9 +85,10 @@ impl eframe::App for PeriramanceApp {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1080.0, 700.0])
-            .with_min_inner_size([780.0, 500.0])
-            .with_title("Periramance — Monitor de Sistema"),
+            .with_inner_size([1180.0, 740.0])
+            .with_min_inner_size([860.0, 540.0])
+            .with_title("Periramance — IRA System Monitor")
+            .with_icon(theme::load_window_icon()),
         ..Default::default()
     };
 
@@ -90,8 +96,8 @@ fn main() -> eframe::Result<()> {
         "Periramance",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(PeriramanceApp::new()))
+            theme::apply_ira_theme(&cc.egui_ctx);
+            Ok(Box::new(PeriramanceApp::new(&cc.egui_ctx)))
         }),
     )
 }
