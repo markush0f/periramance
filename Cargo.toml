@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 eframe = "0.31"
+png = "0.18"
 sysinfo = "0.33"
 
 [profile.release]
