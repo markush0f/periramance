@@ -27,10 +27,6 @@ impl HistoryBuffer {
         self.samples.push_back(value.clamp(0.0, 100.0));
     }
 
-    pub fn as_slices(&self) -> (&[f32], &[f32]) {
-        self.samples.as_slices()
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = f32> + '_ {
         self.samples.iter().copied()
     }

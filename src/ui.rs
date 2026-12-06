@@ -1,5 +1,5 @@
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Stroke, Vec2,
+    self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, RichText, Stroke, Vec2,
 };
 
 use crate::advisor::{SuggestedProcess, is_protected};
@@ -631,7 +631,7 @@ fn draw_sparkline(ui: &mut egui::Ui, history: &HistoryBuffer, color: Color32) {
         let y = rect.bottom() - rect.height() * step;
         painter.line_segment(
             [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-            Stroke::new(1.0, Color32::from_rgb(28, 32, 40)),
+            Stroke::new(1.0_f32, Color32::from_rgb(28, 32, 40)),
         );
     }
 
@@ -651,13 +651,13 @@ fn draw_sparkline(ui: &mut egui::Ui, history: &HistoryBuffer, color: Color32) {
             })
             .collect();
 
-        painter.add(egui::Shape::line(points, Stroke::new(2.0, color)));
+        painter.add(egui::Shape::line(points, Stroke::new(2.0_f32, color)));
     }
 
     painter.rect_stroke(
         rect,
         CornerRadius::same(4),
-        Stroke::new(1.0, Color32::from_rgb(40, 44, 54)),
+        Stroke::new(1.0_f32, Color32::from_rgb(40, 44, 54)),
         egui::StrokeKind::Inside,
     );
 }
@@ -667,7 +667,7 @@ fn card_frame() -> Frame {
         .fill(Color32::from_rgb(24, 27, 34))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(12))
-        .stroke(Stroke::new(1.0, Color32::from_rgb(38, 42, 52)))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 42, 52)))
 }
 
 fn usage_color(pct: f32) -> Color32 {
