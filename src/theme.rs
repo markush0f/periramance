@@ -201,26 +201,41 @@ pub fn draw_core_vu_meter(ui: &mut egui::Ui, cores: &[f32]) {
     }
 }
 
-/// Clean single-metric chart with explicit 0% / 50% / 100% Y-axis and soft fill.
-pub fn draw_metric_chart(ui: &mut egui::Ui, history: &HistoryBuffer, color: Color32) {
-    let desired = Vec2::new(ui.available_width(), 120.0);
+pub struct ChartSpec<'a> {
+    pub primary: &'a HistoryBuffer,
+    pub primary_color: Color32,
+    pub secondary: Option<(&'a HistoryBuffer, Color32)>,
+    pub max_value: f32,
+    pub y_labels: [String; 3], // [top, mid, bottom]
+    pub show_avg_line: bool,
+    pub hover_unit: &'a str,
+    pub hover_scale: f32,
+}
+
+/// Clean metric chart with custom Y-axis labels, optional 60s average line, and optional 2nd curve.
+pub fn draw_metric_chart(ui: &mut egui::Ui, spec: &ChartSpec<'_>) {
+    let desired = Vec2::new(ui.available_width(), 126.0);
     let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter();
 
-    let axis_w = 38.0_f32;
+    let axis_w = 54.0_f32;
     let plot = Rect::from_min_max(
         Pos2::new(rect.left() + axis_w, rect.top() + 8.0),
         Pos2::new(rect.right(), rect.bottom() - 8.0),
     );
+    let max_v = spec.max_value.max(0.01);
 
-    // Explicit Y-axis labels (100%, 50%, 0%) + faint horizontal guides
-    for (frac, label) in [(1.0_f32, "100%"), (0.5, "50%"), (0.0, "0%")] {
+    for (frac, label) in [
+        (1.0_f32, spec.y_labels[0].as_str()),
+        (0.5, spec.y_labels[1].as_str()),
+        (0.0, spec.y_labels[2].as_str()),
+    ] {
         let y = plot.bottom() - plot.height() * frac;
         painter.text(
             Pos2::new(plot.left() - 6.0, y),
             Align2::RIGHT_CENTER,
             label,
-            FontId::monospace(11.0),
+            FontId::monospace(10.5),
             TEXT_DIM,
         );
         let line_col = if frac == 0.0 {
@@ -234,25 +249,63 @@ pub fn draw_metric_chart(ui: &mut egui::Ui, history: &HistoryBuffer, color: Colo
         );
     }
 
-    let count = history.len();
-    if count >= 2 {
-        let max_points = crate::monitor::HISTORY_CAPACITY.max(2) as f32;
-        let dx = plot.width() / (max_points - 1.0);
-        let start_x = plot.right() - dx * (count as f32 - 1.0);
+    let max_points = crate::monitor::HISTORY_CAPACITY.max(2) as f32;
+    let dx = plot.width() / (max_points - 1.0);
 
-        let pts: Vec<Pos2> = history
-            .iter()
+    // Optional horizontal 60s average reference line
+    if spec.show_avg_line && spec.primary.len() >= 2 {
+        let (avg, _) = spec.primary.stats();
+        let avg_y = plot.bottom() - (avg / max_v).clamp(0.0, 1.0) * plot.height();
+        let dash = 5.0_f32;
+        let mut x = plot.left();
+        let dash_col = Color32::from_rgba_unmultiplied(
+            spec.primary_color.r(),
+            spec.primary_color.g(),
+            spec.primary_color.b(),
+            110,
+        );
+        while x < plot.right() {
+            let x2 = (x + dash).min(plot.right());
+            painter.line_segment(
+                [Pos2::new(x, avg_y), Pos2::new(x2, avg_y)],
+                Stroke::new(1.0_f32, dash_col),
+            );
+            x += dash * 2.0;
+        }
+    }
+
+    let map_points = |hist: &HistoryBuffer| -> Vec<Pos2> {
+        let count = hist.len();
+        if count < 2 {
+            return Vec::new();
+        }
+        let start_x = plot.right() - dx * (count as f32 - 1.0);
+        hist.iter()
             .enumerate()
             .map(|(i, val)| {
                 let x = start_x + i as f32 * dx;
-                let y = plot.bottom() - (val / 100.0).clamp(0.0, 1.0) * plot.height();
+                let y = plot.bottom() - (val / max_v).clamp(0.0, 1.0) * plot.height();
                 Pos2::new(x, y)
             })
-            .collect();
+            .collect()
+    };
 
-        // Soft vertical gradient fill under the line so the level is immediately readable
-        let fill_top = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 52);
-        let fill_bot = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 4);
+    // Secondary line (drawn behind primary fill/line)
+    if let Some((sec_hist, sec_col)) = spec.secondary {
+        let sec_pts = map_points(sec_hist);
+        if sec_pts.len() >= 2 {
+            painter.add(Shape::line(sec_pts.clone(), Stroke::new(1.5_f32, sec_col)));
+            if let Some(&last) = sec_pts.last() {
+                painter.circle_filled(last, 2.5, sec_col);
+            }
+        }
+    }
+
+    let pts = map_points(spec.primary);
+    if pts.len() >= 2 {
+        let c = spec.primary_color;
+        let fill_top = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 48);
+        let fill_bot = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 4);
         let mut mesh = Mesh::default();
         for (idx, pt) in pts.iter().enumerate() {
             mesh.colored_vertex(*pt, fill_top);
@@ -264,14 +317,14 @@ pub fn draw_metric_chart(ui: &mut egui::Ui, history: &HistoryBuffer, color: Colo
             }
         }
         painter.add(Shape::mesh(mesh));
-        painter.add(Shape::line(pts.clone(), Stroke::new(2.0_f32, color)));
+        painter.add(Shape::line(pts.clone(), Stroke::new(2.0_f32, c)));
 
         if let Some(&last) = pts.last() {
-            painter.circle_filled(last, 3.0, color);
+            painter.circle_filled(last, 3.0, c);
         }
 
         if let Some(hover_pos) = response.hover_pos() {
-            let vals: Vec<f32> = history.iter().collect();
+            let vals: Vec<f32> = spec.primary.iter().collect();
             if let Some((idx, &pt)) = pts.iter().enumerate().min_by(|(_, a), (_, b)| {
                 (a.x - hover_pos.x)
                     .abs()
@@ -283,11 +336,12 @@ pub fn draw_metric_chart(ui: &mut egui::Ui, history: &HistoryBuffer, color: Colo
                     Stroke::new(1.0_f32, HAIRLINE),
                 );
                 painter.circle_filled(pt, 3.5, Color32::WHITE);
+                let val_scaled = vals[idx] * spec.hover_scale;
                 painter.text(
                     Pos2::new(plot.right(), plot.top()),
                     Align2::RIGHT_TOP,
-                    format!("{:.1}%", vals[idx]),
-                    FontId::monospace(12.5),
+                    format!("{val_scaled:.1}{}", spec.hover_unit),
+                    FontId::monospace(12.0),
                     TEXT,
                 );
             }
