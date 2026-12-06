@@ -51,6 +51,7 @@ pub fn load_logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
 
 pub fn apply_ira_theme(ctx: &egui::Context) {
     install_system_fonts(ctx);
+    ctx.set_zoom_factor(1.22);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(10.0, 8.0);

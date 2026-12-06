@@ -39,7 +39,6 @@ impl HistoryBuffer {
 #[derive(Clone, Debug)]
 pub struct DiskEntry {
     pub mount_point: String,
-    pub fs_type: String,
     pub total_bytes: u64,
     pub used_bytes: u64,
 }
@@ -283,7 +282,6 @@ fn collect_disks(disks: &Disks) -> Vec<DiskEntry> {
         let used_bytes = total_bytes.saturating_sub(disk.available_space());
         entries.push(DiskEntry {
             mount_point,
-            fs_type,
             total_bytes,
             used_bytes,
         });
