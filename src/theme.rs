@@ -28,7 +28,7 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(168, 148, 204);
 const LOGO_PNG: &[u8] = include_bytes!("../assets/ira-logo-192.png");
 
 pub fn load_logo_rgba() -> (u32, u32, Vec<u8>) {
-    let mut decoder = png::Decoder::new(LOGO_PNG);
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(LOGO_PNG));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
     let mut reader = decoder.read_info().expect("valid embedded IRA logo PNG");
     let mut buf = vec![0; reader.output_buffer_size().expect("PNG output size")];
