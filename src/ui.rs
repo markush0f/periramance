@@ -6,7 +6,7 @@ use eframe::egui::{
 use crate::advisor::{SuggestedProcess, is_protected};
 use crate::monitor::{HistoryBuffer, ProcessEntry, SystemSnapshot, format_bytes};
 use crate::theme::{
-    self, AMBER, BG_CANVAS, BG_ELEVATED, BG_SIDEBAR, BORDER, BORDER_SUBTLE, CORAL_RED, EMERALD,
+    self, AMBER, BG_CANVAS, BG_ELEVATED, BG_SIDEBAR, BG_SURFACE, CORAL_RED, EMERALD, HAIRLINE,
     LILAC, TEXT_MUTED, TEXT_PRIMARY, VIOLET, VIOLET_BRIGHT,
 };
 
@@ -77,12 +77,12 @@ pub fn render(
 
     egui::SidePanel::left("ira_sidebar")
         .resizable(false)
-        .exact_width(228.0)
+        .exact_width(216.0)
         .frame(
             Frame::new()
                 .fill(BG_SIDEBAR)
-                .inner_margin(Margin::symmetric(14, 16))
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
+                .inner_margin(Margin::symmetric(16, 20))
+                .stroke(Stroke::NONE),
         )
         .show(ctx, |ui| {
             render_sidebar(ui, logo, state, snapshot, suggestions.len());
@@ -92,12 +92,12 @@ pub fn render(
         .frame(
             Frame::new()
                 .fill(BG_CANVAS)
-                .inner_margin(Margin::same(18)),
+                .inner_margin(Margin::same(24)),
         )
         .show(ctx, |ui| {
             if let Some((ok, msg)) = state.status_banner.clone() {
                 render_banner(ui, ok, &msg, &mut state.status_banner);
-                ui.add_space(10.0);
+                ui.add_space(12.0);
             }
 
             match state.active_tab {
@@ -121,24 +121,22 @@ fn render_sidebar(
     snapshot: &SystemSnapshot,
     suggestion_count: usize,
 ) {
-    // Brand header with IRA logo
     ui.horizontal(|ui| {
-        ui.image((logo.id(), Vec2::splat(48.0)));
+        ui.image((logo.id(), Vec2::splat(40.0)));
+        ui.add_space(4.0);
         ui.vertical(|ui| {
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             ui.label(
                 RichText::new("Periramance")
-                    .size(18.0)
+                    .size(16.5)
                     .strong()
                     .color(TEXT_PRIMARY),
             );
-            ui.label(RichText::new("IRA Monitor").size(11.5).color(LILAC));
+            ui.label(RichText::new("IRA").size(11.0).strong().color(VIOLET_BRIGHT));
         });
     });
 
-    ui.add_space(18.0);
-    ui.label(RichText::new("NAVEGACIÓN").size(10.5).strong().color(TEXT_MUTED));
-    ui.add_space(4.0);
+    ui.add_space(28.0);
 
     nav_button(ui, &mut state.active_tab, ActiveTab::Overview, "Resumen", None);
     nav_button(
@@ -146,12 +144,12 @@ fn render_sidebar(
         &mut state.active_tab,
         ActiveTab::Processes,
         "Procesos",
-        Some((snapshot.processes.len().to_string(), BG_ELEVATED, LILAC)),
+        Some((snapshot.processes.len().to_string(), BG_ELEVATED, TEXT_MUTED)),
     );
     let sug_badge = if suggestion_count > 0 {
         Some((suggestion_count.to_string(), CORAL_RED, Color32::WHITE))
     } else {
-        Some(("0".to_string(), BG_ELEVATED, TEXT_MUTED))
+        None
     };
     nav_button(
         ui,
@@ -161,82 +159,60 @@ fn render_sidebar(
         sug_badge,
     );
 
-    // Bottom live status & controls
     ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-        theme::card_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (dot_color, label) = if state.paused {
-                    (AMBER, "Pausado")
-                } else {
-                    (EMERALD, "En vivo")
-                };
-                ui.label(RichText::new("●").color(dot_color));
-                ui.label(RichText::new(label).small().strong().color(TEXT_PRIMARY));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::ComboBox::from_id_salt("refresh_rate")
-                        .width(56.0)
-                        .selected_text(format!("{}s", state.refresh_secs))
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut state.refresh_secs, 1, "1s");
-                            ui.selectable_value(&mut state.refresh_secs, 2, "2s");
-                            ui.selectable_value(&mut state.refresh_secs, 5, "5s");
-                        });
-                });
-            });
-
-            ui.add_space(6.0);
-            let pause_text = if state.paused {
-                "Reanudar monitoreo"
-            } else {
-                "Pausar monitoreo"
-            };
+        let pause_text = if state.paused { "Reanudar" } else { "Pausar" };
+        ui.horizontal(|ui| {
             if ui
-                .add_sized([ui.available_width(), 28.0], Button::new(pause_text))
+                .add_sized([110.0, 28.0], Button::new(pause_text).fill(BG_SURFACE))
                 .clicked()
             {
                 state.paused = !state.paused;
             }
+            egui::ComboBox::from_id_salt("refresh_rate")
+                .width(60.0)
+                .selected_text(format!("{}s", state.refresh_secs))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut state.refresh_secs, 1, "1s");
+                    ui.selectable_value(&mut state.refresh_secs, 2, "2s");
+                    ui.selectable_value(&mut state.refresh_secs, 5, "5s");
+                });
         });
 
-        ui.add_space(6.0);
+        ui.add_space(10.0);
 
-        // Quick live telemetry pill
-        theme::card_frame().show(ui, |ui| {
-            ui.label(RichText::new("ESTADO RÁPIDO").size(10.0).strong().color(TEXT_MUTED));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("CPU").small().color(TEXT_MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{:.1}%", snapshot.global_cpu))
-                            .small()
-                            .strong()
-                            .color(theme::usage_color(snapshot.global_cpu)),
-                    );
-                });
+        ui.horizontal(|ui| {
+            let (dot_color, label) = if state.paused {
+                (AMBER, "Pausado")
+            } else {
+                (EMERALD, "En vivo")
+            };
+            ui.label(RichText::new("●").size(10.0).color(dot_color));
+            ui.label(RichText::new(label).small().color(TEXT_MUTED));
+        });
+
+        ui.add_space(12.0);
+
+        let mem_pct = snapshot.memory_percent();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("RAM").small().color(TEXT_MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{mem_pct:.0}%"))
+                        .small()
+                        .strong()
+                        .color(LILAC),
+                );
             });
-            let mem_pct = snapshot.memory_percent();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("RAM").small().color(TEXT_MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{mem_pct:.1}%"))
-                            .small()
-                            .strong()
-                            .color(theme::usage_color(mem_pct)),
-                    );
-                });
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Carga").small().color(TEXT_MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{:.2}", snapshot.load_avg.0))
-                            .small()
-                            .monospace()
-                            .color(LILAC),
-                    );
-                });
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("CPU").small().color(TEXT_MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{:.0}%", snapshot.global_cpu))
+                        .small()
+                        .strong()
+                        .color(VIOLET_BRIGHT),
+                );
             });
         });
     });
@@ -250,26 +226,28 @@ fn nav_button(
     badge: Option<(String, Color32, Color32)>,
 ) {
     let selected = *active_tab == target;
-    let fill = if selected { VIOLET } else { Color32::TRANSPARENT };
-    let stroke = if selected {
-        Stroke::new(1.0_f32, VIOLET_BRIGHT)
+    let fill = if selected {
+        Color32::from_rgba_unmultiplied(VIOLET.r(), VIOLET.g(), VIOLET.b(), 36)
     } else {
-        Stroke::NONE
+        Color32::TRANSPARENT
     };
 
     let response = Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(10))
-        .stroke(stroke)
+        .stroke(Stroke::NONE)
         .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_width(ui.available_width());
+                if selected {
+                    ui.label(RichText::new("●").size(8.0).color(VIOLET_BRIGHT));
+                }
                 ui.label(
                     RichText::new(label)
                         .size(14.0)
                         .strong()
-                        .color(if selected { Color32::WHITE } else { LILAC }),
+                        .color(if selected { TEXT_PRIMARY } else { TEXT_MUTED }),
                 );
                 if let Some((text, bg, fg)) = badge {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -292,19 +270,20 @@ fn render_banner(
     msg: &str,
     banner: &mut Option<(bool, String)>,
 ) {
-    let (bg, border) = if ok {
-        (Color32::from_rgb(20, 56, 42), EMERALD)
+    let (bg, accent) = if ok {
+        (Color32::from_rgb(18, 38, 30), EMERALD)
     } else {
-        (Color32::from_rgb(76, 20, 32), CORAL_RED)
+        (Color32::from_rgb(48, 18, 22), CORAL_RED)
     };
     Frame::new()
         .fill(bg)
         .corner_radius(CornerRadius::same(10))
-        .stroke(Stroke::new(1.0_f32, border))
-        .inner_margin(Margin::symmetric(12, 8))
+        .stroke(Stroke::NONE)
+        .inner_margin(Margin::symmetric(14, 9))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(msg).color(Color32::WHITE).strong());
+                ui.label(RichText::new("●").color(accent));
+                ui.label(RichText::new(msg).color(TEXT_PRIMARY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("✕").clicked() {
                         *banner = None;
@@ -323,23 +302,21 @@ fn render_overview(
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Resumen del sistema")
+                RichText::new("Resumen")
                     .size(22.0)
                     .strong()
                     .color(TEXT_PRIMARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                theme::pill_badge(
-                    ui,
-                    &format!("{} núcleos activos", snapshot.per_core_cpu.len()),
-                    BG_ELEVATED,
-                    LILAC,
+                ui.label(
+                    RichText::new(format!("{} núcleos", snapshot.per_core_cpu.len()))
+                        .small()
+                        .color(TEXT_MUTED),
                 );
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(14.0);
 
-        // Top KPI Row with circular gauges
         let primary_disk = snapshot
             .disks
             .iter()
@@ -347,35 +324,32 @@ fn render_overview(
             .or_else(|| snapshot.disks.first());
 
         ui.columns(3, |cols| {
-            theme::card_frame().show(&mut cols[0], |ui| {
+            theme::surface_frame().show(&mut cols[0], |ui| {
                 theme::draw_radial_gauge(
                     ui,
                     snapshot.global_cpu,
-                    "Procesador",
-                    &format!(
-                        "Carga {:.2} · {:.2} · {:.2}",
-                        snapshot.load_avg.0, snapshot.load_avg.1, snapshot.load_avg.2
-                    ),
+                    "CPU",
+                    &format!("Carga {:.2}", snapshot.load_avg.0),
                     VIOLET_BRIGHT,
                 );
             });
 
-            theme::card_frame().show(&mut cols[1], |ui| {
+            theme::surface_frame().show(&mut cols[1], |ui| {
                 let mem_pct = snapshot.memory_percent();
                 theme::draw_radial_gauge(
                     ui,
                     mem_pct,
-                    "Memoria RAM",
+                    "RAM",
                     &format!(
                         "{} / {}",
                         format_bytes(snapshot.used_memory),
                         format_bytes(snapshot.total_memory)
                     ),
-                    theme::usage_color(mem_pct),
+                    LILAC,
                 );
             });
 
-            theme::card_frame().show(&mut cols[2], |ui| {
+            theme::surface_frame().show(&mut cols[2], |ui| {
                 if let Some(disk) = primary_disk {
                     let pct = disk.usage_percent();
                     theme::draw_radial_gauge(
@@ -386,18 +360,17 @@ fn render_overview(
                         theme::usage_color(pct),
                     );
                 } else {
-                    theme::draw_radial_gauge(ui, 0.0, "Almacenamiento", "Sin discos", TEXT_MUTED);
+                    theme::draw_radial_gauge(ui, 0.0, "Disco", "Sin datos", TEXT_MUTED);
                 }
             });
         });
 
-        ui.add_space(12.0);
+        ui.add_space(16.0);
 
-        // Live 60s area sparklines
         ui.columns(2, |cols| {
-            theme::card_frame().show(&mut cols[0], |ui| {
+            theme::surface_frame().show(&mut cols[0], |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Historial de CPU (60s)").size(14.5).strong());
+                    ui.label(RichText::new("CPU · 60s").size(13.5).strong().color(TEXT_MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!("{:.1}%", snapshot.global_cpu))
@@ -406,42 +379,35 @@ fn render_overview(
                         );
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 theme::draw_area_sparkline(ui, cpu_history, VIOLET_BRIGHT);
             });
 
-            theme::card_frame().show(&mut cols[1], |ui| {
-                let mem_pct = snapshot.memory_percent();
+            theme::surface_frame().show(&mut cols[1], |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Historial de RAM (60s)").size(14.5).strong());
+                    ui.label(RichText::new("RAM · 60s").size(13.5).strong().color(TEXT_MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!(
-                                "Swap {} / {}",
-                                format_bytes(snapshot.used_swap),
-                                format_bytes(snapshot.total_swap)
-                            ))
-                            .small()
-                            .color(TEXT_MUTED),
+                            RichText::new(format!("Swap {:.0}%", snapshot.swap_percent()))
+                                .small()
+                                .color(TEXT_MUTED),
                         );
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 theme::draw_area_sparkline(ui, mem_history, LILAC);
-                let _ = mem_pct;
             });
         });
 
-        ui.add_space(12.0);
+        ui.add_space(16.0);
 
-        // Per-core CPU usage
-        theme::card_frame().show(ui, |ui| {
-            ui.label(RichText::new("Uso por núcleo").size(14.5).strong());
-            ui.add_space(6.0);
+        theme::surface_frame().show(ui, |ui| {
+            ui.label(RichText::new("Núcleos").size(13.5).strong().color(TEXT_MUTED));
+            ui.add_space(10.0);
             let cols = 4.min(snapshot.per_core_cpu.len().max(1));
             egui::Grid::new("cpu_cores_grid")
                 .num_columns(cols)
-                .spacing([14.0, 8.0])
+                .spacing([18.0, 10.0])
                 .show(ui, |ui| {
                     for (idx, &usage) in snapshot.per_core_cpu.iter().enumerate() {
                         ui.horizontal(|ui| {
@@ -449,13 +415,14 @@ fn render_overview(
                                 RichText::new(format!("C{idx:02}"))
                                     .monospace()
                                     .small()
-                                    .color(LILAC),
+                                    .color(TEXT_MUTED),
                             );
-                            ui.add(
-                                egui::ProgressBar::new((usage / 100.0).clamp(0.0, 1.0))
-                                    .desired_width(126.0)
-                                    .fill(theme::usage_color(usage))
-                                    .text(format!("{usage:.0}%")),
+                            theme::draw_slim_bar(ui, usage, 96.0, 6.0, theme::usage_color(usage));
+                            ui.label(
+                                RichText::new(format!("{usage:3.0}%"))
+                                    .monospace()
+                                    .small()
+                                    .color(TEXT_PRIMARY),
                             );
                         });
                         if (idx + 1) % cols == 0 {
@@ -465,14 +432,18 @@ fn render_overview(
                 });
         });
 
-        ui.add_space(12.0);
+        ui.add_space(16.0);
 
-        // Storage disks
-        theme::card_frame().show(ui, |ui| {
-            ui.label(RichText::new("Almacenamiento").size(14.5).strong());
-            ui.add_space(6.0);
+        theme::surface_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("Almacenamiento")
+                    .size(13.5)
+                    .strong()
+                    .color(TEXT_MUTED),
+            );
+            ui.add_space(10.0);
             if snapshot.disks.is_empty() {
-                ui.label(RichText::new("No se detectaron discos montados.").color(TEXT_MUTED));
+                ui.label(RichText::new("Sin discos montados.").color(TEXT_MUTED));
             } else {
                 for disk in &snapshot.disks {
                     let pct = disk.usage_percent();
@@ -483,31 +454,29 @@ fn render_overview(
                                 .monospace()
                                 .color(TEXT_PRIMARY),
                         );
-                        theme::pill_badge(ui, &disk.fs_type, BG_ELEVATED, LILAC);
-                        ui.label(RichText::new(&disk.name).small().color(TEXT_MUTED));
+                        ui.label(RichText::new(&disk.fs_type).small().color(TEXT_MUTED));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
                                 RichText::new(format!(
-                                    "{} libres de {}",
-                                    format_bytes(disk.free_bytes()),
-                                    format_bytes(disk.total_bytes)
+                                    "{} / {}  ({:.0}%)",
+                                    format_bytes(disk.used_bytes),
+                                    format_bytes(disk.total_bytes),
+                                    pct
                                 ))
                                 .small()
                                 .color(TEXT_MUTED),
                             );
                         });
                     });
-                    ui.add(
-                        egui::ProgressBar::new((pct / 100.0).clamp(0.0, 1.0))
-                            .fill(theme::usage_color(pct))
-                            .text(format!(
-                                "{} / {} ({:.1}%)",
-                                format_bytes(disk.used_bytes),
-                                format_bytes(disk.total_bytes),
-                                pct
-                            )),
+                    ui.add_space(2.0);
+                    theme::draw_slim_bar(
+                        ui,
+                        pct,
+                        ui.available_width(),
+                        7.0,
+                        theme::usage_color(pct),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(10.0);
                 }
             }
         });
@@ -517,41 +486,37 @@ fn render_overview(
 fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSnapshot) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Procesos abiertos")
+            RichText::new("Procesos")
                 .size(22.0)
                 .strong()
                 .color(TEXT_PRIMARY),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            theme::pill_badge(
-                ui,
-                &format!("{} totales", snapshot.processes.len()),
-                BG_ELEVATED,
-                LILAC,
+            ui.label(
+                RichText::new(format!("{} activos", snapshot.processes.len()))
+                    .small()
+                    .color(TEXT_MUTED),
             );
         });
     });
-    ui.add_space(8.0);
+    ui.add_space(12.0);
 
-    theme::card_frame().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut state.search_query)
-                    .desired_width(240.0)
-                    .hint_text("Buscar por nombre o PID..."),
-            );
-            ui.checkbox(&mut state.only_my_processes, "Solo mis procesos");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                sort_button(ui, state, SortColumn::Pid, "PID");
-                sort_button(ui, state, SortColumn::Name, "Nombre");
-                sort_button(ui, state, SortColumn::Cpu, "CPU");
-                sort_button(ui, state, SortColumn::Memory, "RAM");
-                ui.label(RichText::new("Ordenar:").small().color(TEXT_MUTED));
-            });
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut state.search_query)
+                .desired_width(230.0)
+                .hint_text("Filtrar por nombre o PID..."),
+        );
+        ui.checkbox(&mut state.only_my_processes, "Solo míos");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            sort_button(ui, state, SortColumn::Pid, "PID");
+            sort_button(ui, state, SortColumn::Name, "Nombre");
+            sort_button(ui, state, SortColumn::Cpu, "CPU");
+            sort_button(ui, state, SortColumn::Memory, "RAM");
         });
     });
 
-    ui.add_space(10.0);
+    ui.add_space(12.0);
 
     let query = state.search_query.trim().to_ascii_lowercase();
     let mut rows: Vec<&ProcessEntry> = snapshot
@@ -584,19 +549,19 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
         if state.sort_desc { ord.reverse() } else { ord }
     });
 
-    theme::card_frame().show(ui, |ui| {
+    theme::surface_frame().show(ui, |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("processes_table")
                 .num_columns(6)
-                .striped(true)
-                .spacing([18.0, 8.0])
+                .striped(false)
+                .spacing([20.0, 9.0])
                 .show(ui, |ui| {
-                    ui.label(RichText::new("PID").strong().color(LILAC));
-                    ui.label(RichText::new("Proceso").strong().color(LILAC));
-                    ui.label(RichText::new("CPU %").strong().color(LILAC));
-                    ui.label(RichText::new("RAM").strong().color(LILAC));
-                    ui.label(RichText::new("Estado").strong().color(LILAC));
-                    ui.label(RichText::new("Acción").strong().color(LILAC));
+                    ui.label(RichText::new("PID").small().strong().color(TEXT_MUTED));
+                    ui.label(RichText::new("PROCESO").small().strong().color(TEXT_MUTED));
+                    ui.label(RichText::new("CPU").small().strong().color(TEXT_MUTED));
+                    ui.label(RichText::new("RAM").small().strong().color(TEXT_MUTED));
+                    ui.label(RichText::new("ESTADO").small().strong().color(TEXT_MUTED));
+                    ui.label("");
                     ui.end_row();
 
                     for proc in rows.into_iter().take(250) {
@@ -605,21 +570,26 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
                         ui.label(RichText::new(&proc.name).color(TEXT_PRIMARY));
                         ui.label(
                             RichText::new(format!("{:.1}%", proc.cpu_usage))
-                                .strong()
                                 .color(theme::usage_color(proc.cpu_usage)),
                         );
                         ui.label(format_bytes(proc.memory_bytes));
                         ui.label(RichText::new(&proc.status_label).small().color(TEXT_MUTED));
 
                         let clicked = if protected {
-                            ui.small_button(RichText::new("Protegido").color(TEXT_MUTED))
-                                .clicked()
+                            ui.add(
+                                Button::new(RichText::new("Sistema").small().color(TEXT_MUTED))
+                                    .fill(Color32::TRANSPARENT),
+                            )
+                            .clicked()
                         } else {
                             ui.add(
-                                Button::new(
-                                    RichText::new("Cerrar").small().color(Color32::WHITE),
-                                )
-                                .fill(Color32::from_rgb(138, 32, 46)),
+                                Button::new(RichText::new("Cerrar").small().color(CORAL_RED))
+                                    .fill(Color32::from_rgba_unmultiplied(
+                                        CORAL_RED.r(),
+                                        CORAL_RED.g(),
+                                        CORAL_RED.b(),
+                                        26,
+                                    )),
                             )
                             .clicked()
                         };
@@ -645,52 +615,36 @@ fn render_suggestions(
 ) {
     let total_reclaimable: u64 = suggestions.iter().map(|s| s.process.memory_bytes).sum();
 
-    ui.label(
-        RichText::new("Procesos sugeridos para cerrar")
-            .size(22.0)
-            .strong()
-            .color(TEXT_PRIMARY),
-    );
-    ui.add_space(8.0);
-
-    theme::accent_card_frame(VIOLET).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Análisis seguro de consumo")
-                        .size(15.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    RichText::new(
-                        "Excluye automáticamente kernel, root, systemd y tu entorno gráfico.",
-                    )
-                    .small()
-                    .color(TEXT_MUTED),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Sugeridos para cerrar")
+                .size(22.0)
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if total_reclaimable > 0 {
                 theme::pill_badge(
                     ui,
-                    &format!("RAM recuperable: {}", format_bytes(total_reclaimable)),
-                    Color32::from_rgb(20, 62, 46),
+                    &format!("{} recuperables", format_bytes(total_reclaimable)),
+                    Color32::from_rgba_unmultiplied(EMERALD.r(), EMERALD.g(), EMERALD.b(), 24),
                     EMERALD,
                 );
-            });
+            }
         });
     });
-
-    ui.add_space(12.0);
+    ui.label(
+        RichText::new("Procesos de usuario con consumo elevado. Sistema y entorno gráfico excluidos.")
+            .small()
+            .color(TEXT_MUTED),
+    );
+    ui.add_space(16.0);
 
     if suggestions.is_empty() {
-        theme::card_frame().show(ui, |ui| {
+        theme::surface_frame().show(ui, |ui| {
             ui.label(
-                RichText::new(
-                    "Todo limpio: ningún proceso de usuario presenta consumo elevado ahora.",
-                )
-                .color(EMERALD)
-                .strong(),
+                RichText::new("Todo limpio: ningún proceso de usuario con consumo elevado.")
+                    .color(LILAC),
             );
         });
         return;
@@ -698,13 +652,13 @@ fn render_suggestions(
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         for item in suggestions {
-            theme::card_frame().show(ui, |ui| {
+            theme::surface_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(&item.process.name)
-                                    .size(15.5)
+                                    .size(15.0)
                                     .strong()
                                     .color(TEXT_PRIMARY),
                             );
@@ -715,13 +669,7 @@ fn render_suggestions(
                                     .color(TEXT_MUTED),
                             );
                         });
-                        ui.add_space(2.0);
-                        theme::pill_badge(
-                            ui,
-                            &item.reason,
-                            Color32::from_rgb(76, 26, 44),
-                            Color32::from_rgb(255, 165, 168),
-                        );
+                        ui.label(RichText::new(&item.reason).small().color(LILAC));
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -738,14 +686,15 @@ fn render_suggestions(
                                 reason: Some(item.reason.clone()),
                             });
                         }
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
                         ui.label(
                             RichText::new(format!(
-                                "CPU {:.1}%  ·  RAM {}",
+                                "{:.1}% CPU  ·  {}",
                                 item.process.cpu_usage,
                                 format_bytes(item.process.memory_bytes)
                             ))
-                            .color(LILAC),
+                            .small()
+                            .color(TEXT_MUTED),
                         );
                     });
                 });
@@ -761,16 +710,16 @@ fn render_kill_modal(
     slot: &mut Option<PendingKill>,
     action: &mut Option<UiAction>,
 ) {
-    egui::Window::new("Confirmar cierre de proceso")
+    egui::Window::new("Cerrar proceso")
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .frame(
             Frame::new()
-                .fill(theme::BG_CARD)
+                .fill(BG_SURFACE)
                 .corner_radius(CornerRadius::same(14))
-                .stroke(Stroke::new(1.5_f32, BORDER))
-                .inner_margin(Margin::same(18)),
+                .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                .inner_margin(Margin::same(20)),
         )
         .show(ctx, |ui| {
             ui.label(
@@ -778,7 +727,7 @@ fn render_kill_modal(
                     "{}  (PID {})",
                     pending.process.name, pending.process.pid
                 ))
-                .size(16.5)
+                .size(16.0)
                 .strong()
                 .color(TEXT_PRIMARY),
             );
@@ -788,38 +737,39 @@ fn render_kill_modal(
                     pending.process.cpu_usage,
                     format_bytes(pending.process.memory_bytes)
                 ))
-                .color(LILAC),
+                .small()
+                .color(TEXT_MUTED),
             );
 
             if let Some(reason) = &pending.reason {
                 ui.add_space(4.0);
-                theme::pill_badge(
-                    ui,
-                    reason,
-                    Color32::from_rgb(76, 26, 44),
-                    Color32::from_rgb(255, 165, 168),
-                );
+                ui.label(RichText::new(reason).small().color(LILAC));
             }
 
             if pending.protected {
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 Frame::new()
-                    .fill(Color32::from_rgb(80, 18, 28))
+                    .fill(Color32::from_rgba_unmultiplied(
+                        CORAL_RED.r(),
+                        CORAL_RED.g(),
+                        CORAL_RED.b(),
+                        28,
+                    ))
                     .corner_radius(CornerRadius::same(8))
-                    .stroke(Stroke::new(1.0_f32, CORAL_RED))
+                    .stroke(Stroke::NONE)
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(
-                                "⚠ Proceso crítico del sistema o del propio monitor. Cerrarlo puede volver inestable tu sesión.",
+                                "Proceso crítico del sistema. Cerrarlo puede afectar tu sesión.",
                             )
-                            .color(Color32::WHITE)
+                            .color(CORAL_RED)
                             .strong(),
                         );
                     });
             }
 
-            ui.add_space(14.0);
+            ui.add_space(16.0);
             ui.horizontal(|ui| {
                 if ui.button("Cancelar").clicked() {
                     *slot = None;
