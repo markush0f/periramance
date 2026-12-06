@@ -86,6 +86,8 @@ mod tests {
             gpu_percent: 0.0,
             gpu_vram_bytes: 0,
             memory_bytes: 100 * 1024 * 1024,
+            disk_read_bytes: 0,
+            disk_written_bytes: 0,
             uid,
             is_zombie: false,
             status_label: "Activo".to_string(),

@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use sysinfo::{
     CpuRefreshKind, Disks, MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessStatus,
     ProcessesToUpdate, RefreshKind, Signal, System, UpdateKind,
@@ -29,7 +29,7 @@ impl HistoryBuffer {
         if self.samples.len() == self.capacity {
             self.samples.pop_front();
         }
-        self.samples.push_back(value.clamp(0.0, 100.0));
+        self.samples.push_back(value.max(0.0));
     }
 
     pub fn iter(&self) -> impl Iterator<Item = f32> + '_ {
@@ -39,11 +39,28 @@ impl HistoryBuffer {
     pub fn len(&self) -> usize {
         self.samples.len()
     }
+
+    pub fn stats(&self) -> (f32, f32) {
+        if self.samples.is_empty() {
+            return (0.0, 0.0);
+        }
+        let mut sum = 0.0_f32;
+        let mut peak = 0.0_f32;
+        for &v in &self.samples {
+            sum += v;
+            if v > peak {
+                peak = v;
+            }
+        }
+        (sum / self.samples.len() as f32, peak)
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct DiskEntry {
+    pub device: String,
     pub mount_point: String,
+    pub fs_type: String,
     pub total_bytes: u64,
     pub used_bytes: u64,
 }
@@ -78,6 +95,8 @@ pub struct ProcessEntry {
     pub gpu_percent: f32,
     pub gpu_vram_bytes: u64,
     pub memory_bytes: u64,
+    pub disk_read_bytes: u64,
+    pub disk_written_bytes: u64,
     pub uid: Option<u32>,
     pub is_zombie: bool,
     pub status_label: String,
@@ -91,6 +110,7 @@ pub struct GpuMetrics {
     pub vram_used_bytes: u64,
     pub vram_total_bytes: u64,
     pub temp_celsius: Option<f32>,
+    pub power_watts: Option<f32>,
 }
 
 impl GpuMetrics {
@@ -106,13 +126,19 @@ impl GpuMetrics {
 pub struct SystemSnapshot {
     pub global_cpu: f32,
     pub per_core_cpu: Vec<f32>,
+    pub cpu_freq_ghz: f32,
+    pub cpu_temp_celsius: Option<f32>,
     pub load_avg: (f64, f64, f64),
     pub gpu: Option<GpuMetrics>,
     pub used_memory: u64,
+    pub available_memory: u64,
     pub total_memory: u64,
     pub used_swap: u64,
     pub total_swap: u64,
     pub disks: Vec<DiskEntry>,
+    pub disk_read_bps: f32,
+    pub disk_write_bps: f32,
+    pub nvme_temp_celsius: Option<f32>,
     pub processes: Vec<ProcessEntry>,
     pub current_uid: Option<u32>,
     pub self_pid: u32,
@@ -145,8 +171,12 @@ pub struct SystemMonitor {
     disks: Disks,
     pub cpu_history: HistoryBuffer,
     pub gpu_history: HistoryBuffer,
+    pub gpu_vram_history: HistoryBuffer,
     pub mem_history: HistoryBuffer,
+    pub disk_read_history: HistoryBuffer,
+    pub disk_write_history: HistoryBuffer,
     gpu_shared: Arc<Mutex<GpuPollState>>,
+    last_disk_io: Option<(u64, u64, Instant)>,
     tick_count: u64,
     cached_disks: Vec<DiskEntry>,
     self_pid: u32,
@@ -157,7 +187,7 @@ pub struct SystemMonitor {
 impl SystemMonitor {
     pub fn new() -> Self {
         let refresh = RefreshKind::nothing()
-            .with_cpu(CpuRefreshKind::nothing().with_cpu_usage())
+            .with_cpu(CpuRefreshKind::nothing().with_cpu_usage().with_frequency())
             .with_memory(MemoryRefreshKind::nothing().with_ram().with_swap())
             .with_processes(process_refresh_kind());
 
@@ -191,13 +221,19 @@ impl SystemMonitor {
             }
         });
 
+        let last_disk_io = read_diskstats_totals().map(|(r, w)| (r, w, Instant::now()));
+
         Self {
             sys,
             disks,
             cpu_history: HistoryBuffer::new(HISTORY_CAPACITY),
             gpu_history: HistoryBuffer::new(HISTORY_CAPACITY),
+            gpu_vram_history: HistoryBuffer::new(HISTORY_CAPACITY),
             mem_history: HistoryBuffer::new(HISTORY_CAPACITY),
+            disk_read_history: HistoryBuffer::new(HISTORY_CAPACITY),
+            disk_write_history: HistoryBuffer::new(HISTORY_CAPACITY),
             gpu_shared,
+            last_disk_io,
             tick_count: 0,
             cached_disks,
             self_pid,
@@ -207,7 +243,8 @@ impl SystemMonitor {
     }
 
     pub fn refresh(&mut self) -> SystemSnapshot {
-        self.sys.refresh_cpu_usage();
+        self.sys
+            .refresh_cpu_specifics(CpuRefreshKind::nothing().with_cpu_usage().with_frequency());
         self.sys
             .refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram().with_swap());
         self.sys.refresh_processes_specifics(
@@ -224,11 +261,22 @@ impl SystemMonitor {
         self.tick_count = self.tick_count.wrapping_add(1);
 
         let global_cpu = self.sys.global_cpu_usage();
-        let per_core_cpu: Vec<f32> = self.sys.cpus().iter().map(|c| c.cpu_usage()).collect();
+        let cpus = self.sys.cpus();
+        let per_core_cpu: Vec<f32> = cpus.iter().map(|c| c.cpu_usage()).collect();
+        let cpu_freq_ghz = if cpus.is_empty() {
+            0.0
+        } else {
+            let avg_mhz =
+                cpus.iter().map(|c| c.frequency() as f64).sum::<f64>() / cpus.len() as f64;
+            (avg_mhz / 1000.0) as f32
+        };
+        let cpu_temp_celsius = read_named_hwmon_temp(&["coretemp", "k10temp", "zenpower", "acpitz"]);
+        let nvme_temp_celsius = read_named_hwmon_temp(&["nvme", "drivetemp"]);
         let load = System::load_average();
 
         let total_memory = self.sys.total_memory();
         let used_memory = self.sys.used_memory();
+        let available_memory = self.sys.available_memory();
         let total_swap = self.sys.total_swap();
         let used_swap = self.sys.used_swap();
 
@@ -238,15 +286,34 @@ impl SystemMonitor {
             .map(|g| g.clone())
             .unwrap_or_default();
         let gpu = gpu_state.metrics;
-        self.cpu_history.push(global_cpu);
+        self.cpu_history.push(global_cpu.clamp(0.0, 100.0));
         self.gpu_history
             .push(gpu.as_ref().map(|g| g.usage_percent).unwrap_or(0.0));
+        self.gpu_vram_history
+            .push(gpu.as_ref().map(|g| g.vram_percent()).unwrap_or(0.0));
         let mem_pct = if total_memory > 0 {
             (used_memory as f64 / total_memory as f64 * 100.0) as f32
         } else {
             0.0
         };
-        self.mem_history.push(mem_pct);
+        self.mem_history.push(mem_pct.clamp(0.0, 100.0));
+
+        // Compute live disk read/write MB/s from /proc/diskstats deltas
+        let (mut disk_read_bps, mut disk_write_bps) = (0.0_f32, 0.0_f32);
+        if let Some((cur_r, cur_w)) = read_diskstats_totals() {
+            let now = Instant::now();
+            if let Some((prev_r, prev_w, prev_t)) = self.last_disk_io {
+                let dt = now.duration_since(prev_t).as_secs_f64();
+                if dt > 0.05 {
+                    disk_read_bps = (cur_r.saturating_sub(prev_r) as f64 / dt) as f32;
+                    disk_write_bps = (cur_w.saturating_sub(prev_w) as f64 / dt) as f32;
+                }
+            }
+            self.last_disk_io = Some((cur_r, cur_w, now));
+        }
+        self.disk_read_history.push(disk_read_bps / (1024.0 * 1024.0));
+        self.disk_write_history
+            .push(disk_write_bps / (1024.0 * 1024.0));
 
         let core_count = per_core_cpu.len().max(1) as f32;
         let home = self.home_dir.as_deref();
@@ -263,6 +330,7 @@ impl SystemMonitor {
                 let (group_name, display_name, detail) =
                     build_process_labels(&raw_name, p.exe(), p.cmd(), home);
                 let p_gpu = gpu_state.per_pid.get(&pid).copied().unwrap_or_default();
+                let disk_io = p.disk_usage();
                 ProcessEntry {
                     pid,
                     name: raw_name,
@@ -274,6 +342,8 @@ impl SystemMonitor {
                     gpu_percent: p_gpu.sm_percent,
                     gpu_vram_bytes: p_gpu.vram_bytes,
                     memory_bytes: p.memory(),
+                    disk_read_bytes: disk_io.read_bytes,
+                    disk_written_bytes: disk_io.written_bytes,
                     uid: p.user_id().map(|u| **u),
                     is_zombie: matches!(status, ProcessStatus::Zombie),
                     status_label: format_status(status),
@@ -285,13 +355,19 @@ impl SystemMonitor {
         SystemSnapshot {
             global_cpu,
             per_core_cpu,
+            cpu_freq_ghz,
+            cpu_temp_celsius,
             load_avg: (load.one, load.five, load.fifteen),
             gpu,
             used_memory,
+            available_memory,
             total_memory,
             used_swap,
             total_swap,
             disks: self.cached_disks.clone(),
+            disk_read_bps,
+            disk_write_bps,
+            nvme_temp_celsius,
             processes,
             current_uid: self.current_uid,
             self_pid: self.self_pid,
@@ -345,6 +421,7 @@ fn process_refresh_kind() -> ProcessRefreshKind {
     ProcessRefreshKind::nothing()
         .with_cpu()
         .with_memory()
+        .with_disk_usage()
         .with_user(UpdateKind::OnlyIfNotSet)
         .with_exe(UpdateKind::OnlyIfNotSet)
         .with_cmd(UpdateKind::OnlyIfNotSet)
@@ -457,7 +534,9 @@ fn collect_disks(disks: &Disks) -> Vec<DiskEntry> {
 
         let used_bytes = total_bytes.saturating_sub(disk.available_space());
         entries.push(DiskEntry {
+            device: disk.name().to_string_lossy().into_owned(),
             mount_point,
+            fs_type,
             total_bytes,
             used_bytes,
         });
@@ -480,6 +559,7 @@ pub fn parse_nvidia_smi_line(line: &str) -> Option<GpuMetrics> {
     let vram_used_mib = parts[2].parse::<u64>().ok()?;
     let vram_total_mib = parts[3].parse::<u64>().ok()?;
     let temp_celsius = parts.get(4).and_then(|s| s.parse::<f32>().ok());
+    let power_watts = parts.get(5).and_then(|s| s.parse::<f32>().ok());
 
     Some(GpuMetrics {
         name,
@@ -487,7 +567,66 @@ pub fn parse_nvidia_smi_line(line: &str) -> Option<GpuMetrics> {
         vram_used_bytes: vram_used_mib * 1024 * 1024,
         vram_total_bytes: vram_total_mib * 1024 * 1024,
         temp_celsius,
+        power_watts,
     })
+}
+
+fn read_named_hwmon_temp(preferred_names: &[&str]) -> Option<f32> {
+    let entries = std::fs::read_dir("/sys/class/hwmon").ok()?;
+    let mut found: HashMap<String, f32> = HashMap::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(name) = std::fs::read_to_string(dir.join("name")) else {
+            continue;
+        };
+        if let Ok(raw) = std::fs::read_to_string(dir.join("temp1_input"))
+            && let Ok(millideg) = raw.trim().parse::<f32>()
+        {
+            found.insert(name.trim().to_string(), millideg / 1000.0);
+        }
+    }
+    for &wanted in preferred_names {
+        if let Some(&temp) = found.get(wanted) {
+            return Some(temp);
+        }
+    }
+    None
+}
+
+fn is_whole_block_disk(name: &str) -> bool {
+    if let Some(rest) = name.strip_prefix("nvme") {
+        // nvme0n1 is whole disk; nvme0n1p1 is a partition
+        return rest.contains('n') && !rest.contains('p');
+    }
+    if (name.starts_with("sd") || name.starts_with("vd") || name.starts_with("hd"))
+        && name.len() == 3
+    {
+        return name.as_bytes()[2].is_ascii_lowercase();
+    }
+    false
+}
+
+pub fn parse_diskstats_totals(content: &str) -> (u64, u64) {
+    let mut read_sectors = 0u64;
+    let mut write_sectors = 0u64;
+    for line in content.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 10 || !is_whole_block_disk(parts[2]) {
+            continue;
+        }
+        if let Ok(r) = parts[5].parse::<u64>() {
+            read_sectors = read_sectors.saturating_add(r);
+        }
+        if let Ok(w) = parts[9].parse::<u64>() {
+            write_sectors = write_sectors.saturating_add(w);
+        }
+    }
+    (read_sectors.saturating_mul(512), write_sectors.saturating_mul(512))
+}
+
+fn read_diskstats_totals() -> Option<(u64, u64)> {
+    let content = std::fs::read_to_string("/proc/diskstats").ok()?;
+    Some(parse_diskstats_totals(&content))
 }
 
 fn read_gpu_metrics() -> Option<GpuMetrics> {
@@ -503,7 +642,7 @@ fn read_gpu_metrics() -> Option<GpuMetrics> {
 fn read_nvidia_gpu() -> Option<GpuMetrics> {
     let output = Command::new("nvidia-smi")
         .args([
-            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
             "--format=csv,noheader,nounits",
         ])
         .output()
@@ -632,6 +771,7 @@ fn read_amd_sysfs_gpu() -> Option<GpuMetrics> {
             vram_used_bytes,
             vram_total_bytes,
             temp_celsius,
+            power_watts: None,
         });
     }
     None
@@ -666,6 +806,7 @@ fn read_intel_sysfs_gpu() -> Option<GpuMetrics> {
                 vram_used_bytes: 0,
                 vram_total_bytes: 0,
                 temp_celsius: read_hwmon_temp(&dev),
+                power_watts: None,
             });
         }
     }
@@ -702,10 +843,11 @@ mod tests {
         buf.push(10.0);
         buf.push(20.0);
         buf.push(30.0);
-        buf.push(150.0); // clamped to 100
+        buf.push(40.0);
         let vals: Vec<f32> = buf.iter().collect();
-        assert_eq!(vals, vec![20.0, 30.0, 100.0]);
+        assert_eq!(vals, vec![20.0, 30.0, 40.0]);
         assert_eq!(buf.len(), 3);
+        assert_eq!(buf.stats(), (30.0, 40.0));
     }
 
     #[test]
@@ -727,13 +869,26 @@ mod tests {
 
     #[test]
     fn parses_nvidia_smi_csv_line() {
-        let gpu = parse_nvidia_smi_line("NVIDIA GeForce RTX 5060 Laptop GPU, 25, 1406, 8151, 65")
-            .expect("valid nvidia-smi line");
+        let gpu =
+            parse_nvidia_smi_line("NVIDIA GeForce RTX 5060 Laptop GPU, 25, 1406, 8151, 65, 18.5")
+                .expect("valid nvidia-smi line");
         assert_eq!(gpu.name, "RTX 5060 Laptop GPU");
         assert_eq!(gpu.usage_percent, 25.0);
         assert_eq!(gpu.vram_used_bytes, 1406 * 1024 * 1024);
         assert_eq!(gpu.vram_total_bytes, 8151 * 1024 * 1024);
         assert_eq!(gpu.temp_celsius, Some(65.0));
+        assert_eq!(gpu.power_watts, Some(18.5));
+    }
+
+    #[test]
+    fn parses_diskstats_whole_disks_only() {
+        let sample = "\
+ 259 0 nvme0n1 10 0 100 0 20 0 200 0 0 0 0
+ 259 1 nvme0n1p1 5 0 50 0 10 0 100 0 0 0 0
+   8 0 sda 1 0 20 0 2 0 40 0 0 0 0
+   8 1 sda1 1 0 20 0 2 0 40 0 0 0 0
+";
+        assert_eq!(parse_diskstats_totals(sample), (120 * 512, 240 * 512));
     }
 
     #[test]
