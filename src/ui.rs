@@ -6,15 +6,17 @@ use eframe::egui::{
 };
 
 use crate::advisor::is_protected;
-use crate::monitor::{HistoryBuffer, ProcessEntry, SystemSnapshot, format_bytes};
+use crate::monitor::{ProcessEntry, SystemMonitor, SystemSnapshot, format_bytes};
 use crate::theme::{
-    self, BG, BG_SUBTLE, HAIRLINE, IRA_LILAC, IRA_RED, IRA_VIOLET, IRA_VIOLET_HI, TEXT, TEXT_DIM,
+    self, BG, BG_SUBTLE, ChartSpec, HAIRLINE, IRA_LILAC, IRA_RED, IRA_VIOLET, IRA_VIOLET_HI, TEXT,
+    TEXT_DIM,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
     Overview,
     Processes,
+    Storage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,9 +126,7 @@ pub fn render(
     logo: &TextureHandle,
     state: &mut UiState,
     snapshot: &SystemSnapshot,
-    cpu_history: &HistoryBuffer,
-    gpu_history: &HistoryBuffer,
-    mem_history: &HistoryBuffer,
+    monitor: &SystemMonitor,
 ) -> Option<UiAction> {
     let mut action = None;
 
@@ -137,7 +137,7 @@ pub fn render(
                 .inner_margin(Margin::symmetric(24, 12)),
         )
         .show(ctx, |ui| {
-            render_top_bar(ui, logo, state, snapshot.processes.len());
+            render_top_bar(ui, logo, state, snapshot.processes.len(), snapshot.disks.len());
             ui.add_space(10.0);
             theme::draw_hairline_h(ui);
         });
@@ -155,10 +155,9 @@ pub fn render(
             }
 
             match state.active_tab {
-                ActiveTab::Overview => {
-                    render_overview(ui, state, snapshot, cpu_history, gpu_history, mem_history)
-                }
+                ActiveTab::Overview => render_overview(ui, state, snapshot, monitor),
                 ActiveTab::Processes => render_processes(ui, state, snapshot),
+                ActiveTab::Storage => render_storage(ui, snapshot, monitor),
             }
         });
 
@@ -174,6 +173,7 @@ fn render_top_bar(
     logo: &TextureHandle,
     state: &mut UiState,
     proc_count: usize,
+    disk_count: usize,
 ) {
     ui.horizontal(|ui| {
         ui.image((logo.id(), Vec2::splat(32.0)));
@@ -195,6 +195,13 @@ fn render_top_bar(
             &mut state.active_tab,
             ActiveTab::Processes,
             &format!("PROCESOS [{proc_count}]"),
+        );
+        ui.add_space(16.0);
+        tab_link(
+            ui,
+            &mut state.active_tab,
+            ActiveTab::Storage,
+            &format!("ALMACENAMIENTO [{disk_count}]"),
         );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -283,22 +290,30 @@ fn render_overview(
     ui: &mut egui::Ui,
     state: &mut UiState,
     snapshot: &SystemSnapshot,
-    cpu_history: &HistoryBuffer,
-    gpu_history: &HistoryBuffer,
-    mem_history: &HistoryBuffer,
+    monitor: &SystemMonitor,
 ) {
     egui::ScrollArea::vertical().show(ui, |ui| {
-        // 1. Editorial Hero Metrics Row (CPU, GPU, RAM, Storage)
-        ui.columns(4, |cols| {
+        // 1. Editorial Hero Row (3 aligned columns: CPU, GPU, MEMORIA)
+        ui.columns(3, |cols| {
+            // CPU
             cols[0].vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("CPU").size(13.5).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let temp_str = snapshot
+                            .cpu_temp_celsius
+                            .map(|t| format!("{t:.0}°C"))
+                            .unwrap_or_else(|| "—".to_string());
+                        let temp_col = snapshot
+                            .cpu_temp_celsius
+                            .filter(|&t| t >= 82.0)
+                            .map(|_| IRA_RED)
+                            .unwrap_or(TEXT_DIM);
                         ui.label(
-                            RichText::new(format!("LOAD {:.2}", snapshot.load_avg.0))
+                            RichText::new(format!("{:.2} GHz  ·  {temp_str}", snapshot.cpu_freq_ghz))
                                 .size(13.0)
                                 .monospace()
-                                .color(TEXT_DIM),
+                                .color(temp_col),
                         );
                     });
                 });
@@ -312,23 +327,41 @@ fn render_overview(
                             .color(TEXT),
                     );
                     ui.label(RichText::new("%").size(18.0).monospace().color(IRA_VIOLET_HI));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM), |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "LOAD {:.2} {:.2}",
+                                snapshot.load_avg.0, snapshot.load_avg.1
+                            ))
+                            .size(12.5)
+                            .monospace()
+                            .color(TEXT_DIM),
+                        );
+                    });
                 });
                 ui.add_space(8.0);
                 theme::draw_core_vu_meter(ui, &snapshot.per_core_cpu);
             });
 
+            // GPU
             cols[1].vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("GPU").size(13.5).monospace().color(TEXT_DIM));
-                    if let Some(gpu) = &snapshot.gpu
-                        && let Some(temp) = gpu.temp_celsius
-                    {
+                    if let Some(gpu) = &snapshot.gpu {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let mut meta = Vec::new();
+                            if let Some(w) = gpu.power_watts {
+                                meta.push(format!("{w:.1}W"));
+                            }
+                            if let Some(t) = gpu.temp_celsius {
+                                meta.push(format!("{t:.0}°C"));
+                            }
+                            let hot = gpu.temp_celsius.is_some_and(|t| t >= 80.0);
                             ui.label(
-                                RichText::new(format!("{temp:.0}°C"))
+                                RichText::new(meta.join("  ·  "))
                                     .size(13.0)
                                     .monospace()
-                                    .color(if temp >= 80.0 { IRA_RED } else { TEXT_DIM }),
+                                    .color(if hot { IRA_RED } else { TEXT_DIM }),
                             );
                         });
                     }
@@ -382,16 +415,20 @@ fn render_overview(
                 }
             });
 
+            // RAM
             cols[2].vertical(|ui| {
                 let mem_pct = snapshot.memory_percent();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("MEMORIA").size(13.5).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!("SWAP {:.0}%", snapshot.swap_percent()))
-                                .size(13.0)
-                                .monospace()
-                                .color(TEXT_DIM),
+                            RichText::new(format!(
+                                "DISP {}",
+                                format_bytes(snapshot.available_memory)
+                            ))
+                            .size(13.0)
+                            .monospace()
+                            .color(TEXT_DIM),
                         );
                     });
                 });
@@ -421,84 +458,15 @@ fn render_overview(
                 );
                 ui.label(
                     RichText::new(format!(
-                        "SWAP {} / {}",
+                        "SWAP {} / {} ({:.0}%)",
                         format_bytes(snapshot.used_swap),
-                        format_bytes(snapshot.total_swap)
+                        format_bytes(snapshot.total_swap),
+                        snapshot.swap_percent()
                     ))
                     .size(12.5)
                     .monospace()
                     .color(TEXT_DIM),
                 );
-            });
-
-            cols[3].vertical(|ui| {
-                let primary = snapshot
-                    .disks
-                    .iter()
-                    .find(|d| d.mount_point == "/")
-                    .or_else(|| snapshot.disks.first());
-
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("ALMACENAMIENTO")
-                            .size(13.5)
-                            .monospace()
-                            .color(TEXT_DIM),
-                    );
-                    if let Some(d) = primary {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(&d.mount_point)
-                                    .size(13.0)
-                                    .monospace()
-                                    .color(TEXT_DIM),
-                            );
-                        });
-                    }
-                });
-                ui.add_space(4.0);
-                if let Some(d) = primary {
-                    let pct = d.usage_percent();
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("{:04.1}", pct))
-                                .size(44.0)
-                                .monospace()
-                                .strong()
-                                .color(TEXT),
-                        );
-                        ui.label(
-                            RichText::new("%")
-                                .size(18.0)
-                                .monospace()
-                                .color(theme::metric_color(pct)),
-                        );
-                    });
-                } else {
-                    ui.label(RichText::new("--").size(44.0).monospace().color(TEXT_DIM));
-                }
-                ui.add_space(8.0);
-                for disk in snapshot.disks.iter().take(3) {
-                    let pct = disk.usage_percent();
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&disk.mount_point)
-                                .size(13.5)
-                                .monospace()
-                                .color(TEXT),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("{} libres", format_bytes(disk.free_bytes())))
-                                    .size(13.0)
-                                    .monospace()
-                                    .color(TEXT_DIM),
-                            );
-                        });
-                    });
-                    theme::draw_thin_bar(ui, pct, ui.available_width(), theme::metric_color(pct));
-                    ui.add_space(4.0);
-                }
             });
         });
 
@@ -506,61 +474,109 @@ fn render_overview(
         theme::draw_hairline_h(ui);
         ui.add_space(14.0);
 
-        // 2. Three Separate, Clear Charts (CPU, GPU, RAM)
+        // 2. Three Enriched Charts (CPU avg/peak/temp/GHz, GPU + VRAM/W/temp, RAM in real GiB)
         ui.columns(3, |cols| {
+            // CPU Chart
             cols[0].vertical(|ui| {
+                let (avg, peak) = monitor.cpu_history.stats();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("HISTORIAL CPU").size(13.0).monospace().color(TEXT_DIM));
+                    ui.label(RichText::new("CPU · 60S").size(13.0).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!("{:.1}%", snapshot.global_cpu))
-                                .size(13.0)
+                            RichText::new(format!("PROM {avg:.0}%  PICO {peak:.0}%"))
+                                .size(12.0)
                                 .monospace()
-                                .strong()
                                 .color(IRA_VIOLET_HI),
                         );
                     });
                 });
-                theme::draw_metric_chart(ui, cpu_history, IRA_VIOLET_HI);
+                theme::draw_metric_chart(
+                    ui,
+                    &ChartSpec {
+                        primary: &monitor.cpu_history,
+                        primary_color: IRA_VIOLET_HI,
+                        secondary: None,
+                        max_value: 100.0,
+                        y_labels: ["100%".into(), "50%".into(), "0%".into()],
+                        show_avg_line: true,
+                        hover_unit: "%",
+                        hover_scale: 1.0,
+                    },
+                );
             });
 
+            // GPU Chart (GPU % + VRAM % secondary trace)
             cols[1].vertical(|ui| {
-                let gpu_pct = snapshot.gpu.as_ref().map(|g| g.usage_percent).unwrap_or(0.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("HISTORIAL GPU").size(13.0).monospace().color(TEXT_DIM));
+                    ui.label(RichText::new("GPU + VRAM").size(13.0).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let txt = if snapshot.gpu.is_some() {
-                            format!("{gpu_pct:.1}%")
+                        let txt = if let Some(gpu) = &snapshot.gpu {
+                            format!(
+                                "VRAM {}  ·  {:.0}%",
+                                format_bytes(gpu.vram_used_bytes),
+                                gpu.usage_percent
+                            )
                         } else {
                             "N/A".to_string()
                         };
-                        ui.label(
-                            RichText::new(txt)
-                                .size(13.0)
-                                .monospace()
-                                .strong()
-                                .color(IRA_RED),
-                        );
+                        ui.label(RichText::new(txt).size(12.0).monospace().color(IRA_RED));
                     });
                 });
-                theme::draw_metric_chart(ui, gpu_history, IRA_RED);
+                let sec = snapshot
+                    .gpu
+                    .as_ref()
+                    .filter(|g| g.vram_total_bytes > 0)
+                    .map(|_| (&monitor.gpu_vram_history, IRA_LILAC));
+                theme::draw_metric_chart(
+                    ui,
+                    &ChartSpec {
+                        primary: &monitor.gpu_history,
+                        primary_color: IRA_RED,
+                        secondary: sec,
+                        max_value: 100.0,
+                        y_labels: ["100%".into(), "50%".into(), "0%".into()],
+                        show_avg_line: false,
+                        hover_unit: "%",
+                        hover_scale: 1.0,
+                    },
+                );
             });
 
+            // RAM Chart with REAL GiB Y-axis
             cols[2].vertical(|ui| {
-                let mem_pct = snapshot.memory_percent();
+                let total_gib = (snapshot.total_memory as f64 / (1024.0 * 1024.0 * 1024.0)) as f32;
+                let half_gib = total_gib * 0.5;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("HISTORIAL RAM").size(13.0).monospace().color(TEXT_DIM));
+                    ui.label(RichText::new("RAM · GiB").size(13.0).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!("{mem_pct:.1}%"))
-                                .size(13.0)
-                                .monospace()
-                                .strong()
-                                .color(IRA_LILAC),
+                            RichText::new(format!(
+                                "{} libres",
+                                format_bytes(snapshot.available_memory)
+                            ))
+                            .size(12.0)
+                            .monospace()
+                            .color(IRA_LILAC),
                         );
                     });
                 });
-                theme::draw_metric_chart(ui, mem_history, IRA_LILAC);
+                theme::draw_metric_chart(
+                    ui,
+                    &ChartSpec {
+                        primary: &monitor.mem_history,
+                        primary_color: IRA_LILAC,
+                        secondary: None,
+                        max_value: 100.0,
+                        y_labels: [
+                            format!("{total_gib:.0} GiB"),
+                            format!("{half_gib:.0} GiB"),
+                            "0 GiB".into(),
+                        ],
+                        show_avg_line: false,
+                        hover_unit: " GiB",
+                        hover_scale: total_gib / 100.0,
+                    },
+                );
             });
         });
 
@@ -610,6 +626,297 @@ fn render_overview(
                 &mut state.expanded_groups,
                 &mut state.pending_kill,
             );
+        }
+    });
+}
+
+fn render_storage(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &SystemMonitor) {
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        let total_cap: u64 = snapshot.disks.iter().map(|d| d.total_bytes).sum();
+        let total_used: u64 = snapshot.disks.iter().map(|d| d.used_bytes).sum();
+        let total_free = total_cap.saturating_sub(total_used);
+        let total_pct = if total_cap > 0 {
+            (total_used as f64 / total_cap as f64 * 100.0) as f32
+        } else {
+            0.0
+        };
+
+        // 1. Storage Hero Row (Capacity, Live I/O MB/s, Drive Temp)
+        ui.columns(3, |cols| {
+            cols[0].vertical(|ui| {
+                ui.label(
+                    RichText::new("CAPACIDAD TOTAL")
+                        .size(13.5)
+                        .monospace()
+                        .color(TEXT_DIM),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{:04.1}", total_pct))
+                            .size(44.0)
+                            .monospace()
+                            .strong()
+                            .color(TEXT),
+                    );
+                    ui.label(
+                        RichText::new("%")
+                            .size(18.0)
+                            .monospace()
+                            .color(theme::metric_color(total_pct)),
+                    );
+                });
+                ui.add_space(6.0);
+                theme::draw_thin_bar(ui, total_pct, ui.available_width(), theme::metric_color(total_pct));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} usados  ·  {} libres",
+                        format_bytes(total_used),
+                        format_bytes(total_free)
+                    ))
+                    .size(13.0)
+                    .monospace()
+                    .color(TEXT_DIM),
+                );
+            });
+
+            cols[1].vertical(|ui| {
+                ui.label(
+                    RichText::new("ACTIVIDAD DE DISCO")
+                        .size(13.5)
+                        .monospace()
+                        .color(TEXT_DIM),
+                );
+                ui.add_space(4.0);
+                let read_mb = snapshot.disk_read_bps / (1024.0 * 1024.0);
+                let write_mb = snapshot.disk_write_bps / (1024.0 * 1024.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{read_mb:.1}"))
+                            .size(36.0)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                    );
+                    ui.label(RichText::new("MB/s ↓").size(14.0).monospace().color(TEXT_DIM));
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(format!("{write_mb:.1}"))
+                            .size(36.0)
+                            .monospace()
+                            .strong()
+                            .color(IRA_RED),
+                    );
+                    ui.label(RichText::new("MB/s ↑").size(14.0).monospace().color(TEXT_DIM));
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Lectura (violeta)  ·  Escritura (rojo)")
+                        .size(12.5)
+                        .monospace()
+                        .color(TEXT_DIM),
+                );
+            });
+
+            cols[2].vertical(|ui| {
+                ui.label(
+                    RichText::new("TEMPERATURA DISCO")
+                        .size(13.5)
+                        .monospace()
+                        .color(TEXT_DIM),
+                );
+                ui.add_space(4.0);
+                if let Some(temp) = snapshot.nvme_temp_celsius {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{temp:.0}"))
+                                .size(44.0)
+                                .monospace()
+                                .strong()
+                                .color(if temp >= 65.0 { IRA_RED } else { TEXT }),
+                        );
+                        ui.label(RichText::new("°C").size(18.0).monospace().color(IRA_LILAC));
+                    });
+                } else {
+                    ui.label(RichText::new("—").size(44.0).monospace().color(TEXT_DIM));
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("{} volúmenes montados", snapshot.disks.len()))
+                        .size(13.0)
+                        .monospace()
+                        .color(TEXT_DIM),
+                );
+            });
+        });
+
+        ui.add_space(18.0);
+        theme::draw_hairline_h(ui);
+        ui.add_space(14.0);
+
+        // 2. Live Disk Read/Write MB/s Chart
+        let (_, peak_r) = monitor.disk_read_history.stats();
+        let (_, peak_w) = monitor.disk_write_history.stats();
+        let io_max = peak_r.max(peak_w).max(10.0).ceil();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("FLUJO DE DISCO · 60S (MB/s)")
+                    .size(13.0)
+                    .monospace()
+                    .color(TEXT_DIM),
+            );
+            ui.add_space(16.0);
+            ui.label(RichText::new("— LECTURA").size(12.5).monospace().color(IRA_VIOLET_HI));
+            ui.add_space(8.0);
+            ui.label(RichText::new("— ESCRITURA").size(12.5).monospace().color(IRA_RED));
+        });
+        theme::draw_metric_chart(
+            ui,
+            &ChartSpec {
+                primary: &monitor.disk_read_history,
+                primary_color: IRA_VIOLET_HI,
+                secondary: Some((&monitor.disk_write_history, IRA_RED)),
+                max_value: io_max,
+                y_labels: [
+                    format!("{io_max:.0} MB/s"),
+                    format!("{:.0} MB/s", io_max * 0.5),
+                    "0".into(),
+                ],
+                show_avg_line: false,
+                hover_unit: " MB/s",
+                hover_scale: 1.0,
+            },
+        );
+
+        ui.add_space(18.0);
+        theme::draw_hairline_h(ui);
+        ui.add_space(14.0);
+
+        // 3. Detailed Mounted Volumes
+        ui.label(
+            RichText::new("VOLÚMENES MONTADOS")
+                .size(13.5)
+                .monospace()
+                .color(TEXT_DIM),
+        );
+        ui.add_space(10.0);
+
+        for disk in &snapshot.disks {
+            let pct = disk.usage_percent();
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(&disk.mount_point)
+                        .size(15.0)
+                        .monospace()
+                        .strong()
+                        .color(TEXT),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!("{}  ·  {}", disk.fs_type, disk.device))
+                        .size(13.0)
+                        .monospace()
+                        .color(TEXT_DIM),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} / {}   ({:.1}% · {} libres)",
+                            format_bytes(disk.used_bytes),
+                            format_bytes(disk.total_bytes),
+                            pct,
+                            format_bytes(disk.free_bytes())
+                        ))
+                        .size(13.0)
+                        .monospace()
+                        .color(theme::metric_color(pct)),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+            theme::draw_thin_bar(ui, pct, ui.available_width(), theme::metric_color(pct));
+            ui.add_space(14.0);
+        }
+
+        theme::draw_hairline_h(ui);
+        ui.add_space(14.0);
+
+        // 4. Top Processes by Disk I/O
+        ui.label(
+            RichText::new("PROCESOS CON ACTIVIDAD DE DISCO")
+                .size(13.5)
+                .monospace()
+                .color(TEXT_DIM),
+        );
+        ui.add_space(8.0);
+
+        let mut io_procs: Vec<&ProcessEntry> = snapshot
+            .processes
+            .iter()
+            .filter(|p| p.disk_read_bytes > 0 || p.disk_written_bytes > 0)
+            .collect();
+        io_procs.sort_by(|a, b| {
+            (b.disk_read_bytes + b.disk_written_bytes)
+                .cmp(&(a.disk_read_bytes + a.disk_written_bytes))
+        });
+
+        if io_procs.is_empty() {
+            ui.label(
+                RichText::new("Sin escritura/lectura destacable en el último intervalo.")
+                    .size(13.5)
+                    .color(TEXT_DIM),
+            );
+        } else {
+            let row_w = ui.available_width();
+            for p in io_procs.into_iter().take(8) {
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(row_w, 34.0), egui::Sense::hover());
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, BG_SUBTLE);
+                }
+                let left = Layout::left_to_right(Align::Center);
+                let right = Layout::right_to_left(Align::Center);
+                let name_w = (row_w - 340.0).max(140.0);
+
+                cell(ui, rect, (0.0, 80.0), left, |ui| {
+                    ui.label(
+                        RichText::new(p.pid.to_string())
+                            .size(13.0)
+                            .monospace()
+                            .color(TEXT_DIM),
+                    );
+                });
+                cell(ui, rect, (90.0, name_w), left, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&p.display_name).size(14.0).color(TEXT))
+                            .truncate(),
+                    );
+                });
+                cell(ui, rect, (row_w - 240.0, 115.0), right, |ui| {
+                    ui.label(
+                        RichText::new(format!("↓ {}", format_bytes(p.disk_read_bytes)))
+                            .size(13.0)
+                            .monospace()
+                            .color(IRA_VIOLET_HI),
+                    );
+                });
+                cell(ui, rect, (row_w - 115.0, 115.0), right, |ui| {
+                    ui.label(
+                        RichText::new(format!("↑ {}", format_bytes(p.disk_written_bytes)))
+                            .size(13.0)
+                            .monospace()
+                            .color(IRA_RED),
+                    );
+                });
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(rect.left(), rect.bottom()),
+                        Pos2::new(rect.right(), rect.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, HAIRLINE),
+                );
+            }
         }
     });
 }
@@ -725,7 +1032,14 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
         egui::ScrollArea::vertical().show(ui, |ui| {
             let scroll_w = ui.available_width();
             for proc in rows.into_iter().take(250) {
-                render_single_row(ui, scroll_w, proc, snapshot.self_pid, false, &mut state.pending_kill);
+                render_single_row(
+                    ui,
+                    scroll_w,
+                    proc,
+                    snapshot.self_pid,
+                    false,
+                    &mut state.pending_kill,
+                );
             }
         });
     }
