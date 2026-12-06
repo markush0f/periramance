@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect,
     RichText, Stroke, TextureHandle, UiBuilder, Vec2,
@@ -18,6 +20,7 @@ pub enum ActiveTab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SortColumn {
     Cpu,
+    Gpu,
     Memory,
     Name,
     Pid,
@@ -25,12 +28,17 @@ pub enum SortColumn {
 
 #[derive(Clone)]
 pub struct PendingKill {
-    pub process: ProcessEntry,
+    pub pids: Vec<u32>,
+    pub label: String,
+    pub detail: String,
+    pub cpu_usage: f32,
+    pub gpu_vram_bytes: u64,
+    pub memory_bytes: u64,
     pub protected: bool,
 }
 
 pub enum UiAction {
-    Terminate { pid: u32, force: bool },
+    Terminate { pids: Vec<u32>, force: bool },
 }
 
 pub struct UiState {
@@ -39,6 +47,8 @@ pub struct UiState {
     pub refresh_secs: u64,
     pub search_query: String,
     pub only_my_processes: bool,
+    pub group_processes: bool,
+    pub expanded_groups: HashSet<String>,
     pub sort_col: SortColumn,
     pub sort_desc: bool,
     pub pending_kill: Option<PendingKill>,
@@ -53,12 +63,60 @@ impl Default for UiState {
             refresh_secs: 1,
             search_query: String::new(),
             only_my_processes: true,
+            group_processes: true,
+            expanded_groups: HashSet::new(),
             sort_col: SortColumn::Memory,
             sort_desc: true,
             pending_kill: None,
             status_banner: None,
         }
     }
+}
+
+struct ProcessGroup<'a> {
+    key: String,
+    name: String,
+    detail: String,
+    members: Vec<&'a ProcessEntry>,
+    total_cpu: f32,
+    total_gpu_pct: f32,
+    total_gpu_vram: u64,
+    total_mem: u64,
+    any_protected: bool,
+}
+
+fn build_groups<'a>(procs: Vec<&'a ProcessEntry>, self_pid: u32) -> Vec<ProcessGroup<'a>> {
+    let mut map: HashMap<String, ProcessGroup<'a>> = HashMap::new();
+    for p in procs {
+        let key = if !p.detail.is_empty() {
+            p.detail.clone()
+        } else {
+            p.group_name.clone()
+        };
+        let entry = map.entry(key.clone()).or_insert_with(|| ProcessGroup {
+            key,
+            name: p.group_name.clone(),
+            detail: p.detail.clone(),
+            members: Vec::new(),
+            total_cpu: 0.0,
+            total_gpu_pct: 0.0,
+            total_gpu_vram: 0,
+            total_mem: 0,
+            any_protected: false,
+        });
+        entry.total_cpu = (entry.total_cpu + p.cpu_usage).clamp(0.0, 100.0);
+        entry.total_gpu_pct = (entry.total_gpu_pct + p.gpu_percent).clamp(0.0, 100.0);
+        entry.total_gpu_vram = entry.total_gpu_vram.saturating_add(p.gpu_vram_bytes);
+        entry.total_mem = entry.total_mem.saturating_add(p.memory_bytes);
+        entry.any_protected |= is_protected(p, self_pid);
+        entry.members.push(p);
+    }
+
+    let mut groups: Vec<ProcessGroup<'a>> = map.into_values().collect();
+    for g in &mut groups {
+        g.members.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
+    }
+    groups
 }
 
 pub fn render(
@@ -232,7 +290,6 @@ fn render_overview(
     egui::ScrollArea::vertical().show(ui, |ui| {
         // 1. Editorial Hero Metrics Row (CPU, GPU, RAM, Storage)
         ui.columns(4, |cols| {
-            // CPU
             cols[0].vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("CPU").size(13.5).monospace().color(TEXT_DIM));
@@ -260,7 +317,6 @@ fn render_overview(
                 theme::draw_core_vu_meter(ui, &snapshot.per_core_cpu);
             });
 
-            // GPU
             cols[1].vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("GPU").size(13.5).monospace().color(TEXT_DIM));
@@ -326,7 +382,6 @@ fn render_overview(
                 }
             });
 
-            // RAM
             cols[2].vertical(|ui| {
                 let mem_pct = snapshot.memory_percent();
                 ui.horizontal(|ui| {
@@ -376,7 +431,6 @@ fn render_overview(
                 );
             });
 
-            // Storage
             cols[3].vertical(|ui| {
                 let primary = snapshot
                     .disks
@@ -514,7 +568,7 @@ fn render_overview(
         theme::draw_hairline_h(ui);
         ui.add_space(14.0);
 
-        // 3. Full-width Top Processes strip
+        // 3. Full-width Grouped Top Processes strip
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("MAYOR CONSUMO AHORA")
@@ -541,13 +595,21 @@ fn render_overview(
         });
         ui.add_space(8.0);
 
-        let mut top: Vec<&ProcessEntry> = snapshot.processes.iter().collect();
-        top.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
+        let all_refs: Vec<&ProcessEntry> = snapshot.processes.iter().collect();
+        let mut groups = build_groups(all_refs, snapshot.self_pid);
+        groups.sort_by(|a, b| b.total_mem.cmp(&a.total_mem));
 
         let row_w = ui.available_width();
         render_process_header_row(ui, row_w);
-        for proc in top.into_iter().take(6) {
-            render_process_row(ui, row_w, proc, snapshot.self_pid, &mut state.pending_kill);
+        for group in groups.into_iter().take(6) {
+            render_group_rows(
+                ui,
+                row_w,
+                &group,
+                snapshot.self_pid,
+                &mut state.expanded_groups,
+                &mut state.pending_kill,
+            );
         }
     });
 }
@@ -556,14 +618,16 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut state.search_query)
-                .desired_width(260.0)
-                .hint_text("Filtrar nombre o PID..."),
+                .desired_width(240.0)
+                .hint_text("Filtrar nombre, ruta o PID..."),
         );
-        ui.add_space(10.0);
-        ui.checkbox(&mut state.only_my_processes, "Solo mis procesos");
+        ui.add_space(8.0);
+        ui.checkbox(&mut state.only_my_processes, "Solo míos");
+        ui.checkbox(&mut state.group_processes, "Agrupar");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             sort_link(ui, state, SortColumn::Pid, "PID");
             sort_link(ui, state, SortColumn::Name, "NOMBRE");
+            sort_link(ui, state, SortColumn::Gpu, "GPU");
             sort_link(ui, state, SortColumn::Cpu, "CPU");
             sort_link(ui, state, SortColumn::Memory, "RAM");
         });
@@ -593,63 +657,117 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
         })
         .collect();
 
-    rows.sort_by(|a, b| {
-        let ord = match state.sort_col {
-            SortColumn::Cpu => a
-                .cpu_usage
-                .partial_cmp(&b.cpu_usage)
-                .unwrap_or(std::cmp::Ordering::Equal),
-            SortColumn::Memory => a.memory_bytes.cmp(&b.memory_bytes),
-            SortColumn::Name => a
-                .display_name
-                .to_ascii_lowercase()
-                .cmp(&b.display_name.to_ascii_lowercase()),
-            SortColumn::Pid => a.pid.cmp(&b.pid),
-        };
-        if state.sort_desc { ord.reverse() } else { ord }
-    });
+    if state.group_processes {
+        let mut groups = build_groups(rows, snapshot.self_pid);
+        groups.sort_by(|a, b| {
+            let ord = match state.sort_col {
+                SortColumn::Cpu => a
+                    .total_cpu
+                    .partial_cmp(&b.total_cpu)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+                SortColumn::Gpu => a
+                    .total_gpu_vram
+                    .cmp(&b.total_gpu_vram)
+                    .then_with(|| {
+                        a.total_gpu_pct
+                            .partial_cmp(&b.total_gpu_pct)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    }),
+                SortColumn::Memory => a.total_mem.cmp(&b.total_mem),
+                SortColumn::Name => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+                SortColumn::Pid => a
+                    .members
+                    .first()
+                    .map(|p| p.pid)
+                    .cmp(&b.members.first().map(|p| p.pid)),
+            };
+            if state.sort_desc { ord.reverse() } else { ord }
+        });
 
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        let scroll_w = ui.available_width();
-        for proc in rows.into_iter().take(250) {
-            render_process_row(ui, scroll_w, proc, snapshot.self_pid, &mut state.pending_kill);
-        }
-    });
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let scroll_w = ui.available_width();
+            for group in groups.into_iter().take(200) {
+                render_group_rows(
+                    ui,
+                    scroll_w,
+                    &group,
+                    snapshot.self_pid,
+                    &mut state.expanded_groups,
+                    &mut state.pending_kill,
+                );
+            }
+        });
+    } else {
+        rows.sort_by(|a, b| {
+            let ord = match state.sort_col {
+                SortColumn::Cpu => a
+                    .cpu_usage
+                    .partial_cmp(&b.cpu_usage)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+                SortColumn::Gpu => a
+                    .gpu_vram_bytes
+                    .cmp(&b.gpu_vram_bytes)
+                    .then_with(|| {
+                        a.gpu_percent
+                            .partial_cmp(&b.gpu_percent)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    }),
+                SortColumn::Memory => a.memory_bytes.cmp(&b.memory_bytes),
+                SortColumn::Name => a
+                    .display_name
+                    .to_ascii_lowercase()
+                    .cmp(&b.display_name.to_ascii_lowercase()),
+                SortColumn::Pid => a.pid.cmp(&b.pid),
+            };
+            if state.sort_desc { ord.reverse() } else { ord }
+        });
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let scroll_w = ui.available_width();
+            for proc in rows.into_iter().take(250) {
+                render_single_row(ui, scroll_w, proc, snapshot.self_pid, false, &mut state.pending_kill);
+            }
+        });
+    }
 }
 
 struct TableCols {
     pid: (f32, f32),
     name: (f32, f32),
     cpu: (f32, f32),
+    gpu: (f32, f32),
     ram: (f32, f32),
     status: (f32, f32),
     action: (f32, f32),
 }
 
 fn compute_cols(total_w: f32) -> TableCols {
-    let pid_w = 84.0;
-    let cpu_w = 90.0;
-    let ram_w = 116.0;
-    let status_w = 92.0;
-    let action_w = 84.0;
-    let gap = 12.0;
-    let fixed = pid_w + cpu_w + ram_w + status_w + action_w + gap * 5.0;
+    let pid_w = 80.0;
+    let cpu_w = 80.0;
+    let gpu_w = 104.0;
+    let ram_w = 106.0;
+    let status_w = 84.0;
+    let action_w = 92.0;
+    let gap = 10.0;
+    let fixed = pid_w + cpu_w + gpu_w + ram_w + status_w + action_w + gap * 6.0;
     let name_w = (total_w - fixed).max(120.0);
 
     let x0 = 0.0;
     let x1 = x0 + pid_w + gap;
     let x2 = x1 + name_w + gap;
     let x3 = x2 + cpu_w + gap;
-    let x4 = x3 + ram_w + gap;
-    let x5 = x4 + status_w + gap;
+    let x4 = x3 + gpu_w + gap;
+    let x5 = x4 + ram_w + gap;
+    let x6 = x5 + status_w + gap;
 
     TableCols {
         pid: (x0, pid_w),
         name: (x1, name_w),
         cpu: (x2, cpu_w),
-        ram: (x3, ram_w),
-        status: (x4, status_w),
-        action: (x5, action_w),
+        gpu: (x3, gpu_w),
+        ram: (x4, ram_w),
+        status: (x5, status_w),
+        action: (x6, action_w),
     }
 }
 
@@ -667,6 +785,18 @@ fn cell(
     ui.scope_builder(UiBuilder::new().max_rect(rect).layout(layout), add_contents);
 }
 
+fn format_gpu_cell(pct: f32, vram: u64) -> (String, Color32) {
+    if vram > 0 && pct > 0.0 {
+        (format!("{} · {:.0}%", format_bytes(vram), pct), IRA_RED)
+    } else if vram > 0 {
+        (format_bytes(vram), IRA_RED)
+    } else if pct > 0.0 {
+        (format!("{pct:.0}%"), IRA_RED)
+    } else {
+        ("—".to_string(), TEXT_DIM)
+    }
+}
+
 fn render_process_header_row(ui: &mut egui::Ui, row_w: f32) {
     let cols = compute_cols(row_w);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, 26.0), egui::Sense::hover());
@@ -682,6 +812,9 @@ fn render_process_header_row(ui: &mut egui::Ui, row_w: f32) {
     cell(ui, rect, cols.cpu, right, |ui| {
         ui.label(RichText::new("CPU").size(12.5).monospace().color(TEXT_DIM));
     });
+    cell(ui, rect, cols.gpu, right, |ui| {
+        ui.label(RichText::new("GPU").size(12.5).monospace().color(TEXT_DIM));
+    });
     cell(ui, rect, cols.ram, right, |ui| {
         ui.label(RichText::new("RAM").size(12.5).monospace().color(TEXT_DIM));
     });
@@ -691,50 +824,213 @@ fn render_process_header_row(ui: &mut egui::Ui, row_w: f32) {
     theme::draw_hairline_h(ui);
 }
 
-fn render_process_row(
+fn render_group_rows(
+    ui: &mut egui::Ui,
+    row_w: f32,
+    group: &ProcessGroup<'_>,
+    self_pid: u32,
+    expanded: &mut HashSet<String>,
+    pending_kill: &mut Option<PendingKill>,
+) {
+    if group.members.len() == 1 {
+        render_single_row(ui, row_w, group.members[0], self_pid, false, pending_kill);
+        return;
+    }
+
+    let is_open = expanded.contains(&group.key);
+    let cols = compute_cols(row_w);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 46.0), egui::Sense::hover());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, BG_SUBTLE);
+    }
+
+    let left = Layout::left_to_right(Align::Center);
+    let right = Layout::right_to_left(Align::Center);
+    let count = group.members.len();
+
+    cell(ui, rect, cols.pid, left, |ui| {
+        let arrow = if is_open { "▾" } else { "▸" };
+        if ui
+            .add(
+                Button::new(
+                    RichText::new(format!("{arrow} {count}x"))
+                        .size(13.0)
+                        .monospace()
+                        .strong()
+                        .color(IRA_VIOLET_HI),
+                )
+                .fill(Color32::TRANSPARENT),
+            )
+            .clicked()
+        {
+            if is_open {
+                expanded.remove(&group.key);
+            } else {
+                expanded.insert(group.key.clone());
+            }
+        }
+    });
+
+    cell(ui, rect, cols.name, Layout::top_down(Align::LEFT), |ui| {
+        ui.add_space(4.0);
+        let title = format!("{}  ({count})", group.name);
+        if ui
+            .add(
+                egui::Label::new(RichText::new(title).size(14.0).strong().color(TEXT))
+                    .truncate()
+                    .sense(egui::Sense::click()),
+            )
+            .clicked()
+        {
+            if is_open {
+                expanded.remove(&group.key);
+            } else {
+                expanded.insert(group.key.clone());
+            }
+        }
+        if !group.detail.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&group.detail)
+                        .size(11.5)
+                        .monospace()
+                        .color(TEXT_DIM),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&group.detail);
+        }
+    });
+
+    cell(ui, rect, cols.cpu, right, |ui| {
+        ui.label(
+            RichText::new(format!("{:.1}%", group.total_cpu))
+                .size(13.5)
+                .monospace()
+                .color(theme::metric_color(group.total_cpu)),
+        );
+    });
+
+    let (gpu_txt, gpu_col) = format_gpu_cell(group.total_gpu_pct, group.total_gpu_vram);
+    cell(ui, rect, cols.gpu, right, |ui| {
+        ui.label(RichText::new(gpu_txt).size(13.0).monospace().color(gpu_col));
+    });
+
+    cell(ui, rect, cols.ram, right, |ui| {
+        ui.label(
+            RichText::new(format_bytes(group.total_mem))
+                .size(13.5)
+                .monospace()
+                .strong()
+                .color(TEXT),
+        );
+    });
+
+    cell(ui, rect, cols.status, right, |ui| {
+        ui.label(RichText::new("Grupo").size(13.0).color(TEXT_DIM));
+    });
+
+    cell(ui, rect, cols.action, right, |ui| {
+        let (label, col) = if group.any_protected {
+            ("SISTEMA".to_string(), TEXT_DIM)
+        } else {
+            (format!("CERRAR ({count})"), IRA_RED)
+        };
+        if ui
+            .add(
+                Button::new(RichText::new(label).size(12.5).monospace().color(col))
+                    .fill(Color32::TRANSPARENT),
+            )
+            .clicked()
+        {
+            *pending_kill = Some(PendingKill {
+                pids: group.members.iter().map(|p| p.pid).collect(),
+                label: format!("{} ({count} procesos)", group.name),
+                detail: group.detail.clone(),
+                cpu_usage: group.total_cpu,
+                gpu_vram_bytes: group.total_gpu_vram,
+                memory_bytes: group.total_mem,
+                protected: group.any_protected,
+            });
+        }
+    });
+
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left(), rect.bottom()),
+            Pos2::new(rect.right(), rect.bottom()),
+        ],
+        Stroke::new(1.0_f32, HAIRLINE),
+    );
+
+    if is_open {
+        for member in &group.members {
+            render_single_row(ui, row_w, member, self_pid, true, pending_kill);
+        }
+    }
+}
+
+fn render_single_row(
     ui: &mut egui::Ui,
     row_w: f32,
     proc: &ProcessEntry,
     self_pid: u32,
+    indented: bool,
     pending_kill: &mut Option<PendingKill>,
 ) {
     let protected = is_protected(proc, self_pid);
     let cols = compute_cols(row_w);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 46.0), egui::Sense::hover());
+    let row_h = if indented { 34.0 } else { 46.0 };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, row_h), egui::Sense::hover());
     if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, BG_SUBTLE);
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, BG_SUBTLE);
     }
 
     let left = Layout::left_to_right(Align::Center);
     let right = Layout::right_to_left(Align::Center);
 
     cell(ui, rect, cols.pid, left, |ui| {
+        if indented {
+            ui.add_space(12.0);
+        }
         ui.label(
             RichText::new(proc.pid.to_string())
-                .size(13.5)
+                .size(13.0)
                 .monospace()
                 .color(TEXT_DIM),
         );
     });
-    cell(ui, rect, cols.name, Layout::top_down(Align::LEFT), |ui| {
-        ui.add_space(4.0);
-        ui.add(
-            egui::Label::new(RichText::new(&proc.display_name).size(14.0).color(TEXT)).truncate(),
-        );
-        if !proc.detail.is_empty() {
-            let path_resp = ui.add(
-                egui::Label::new(
-                    RichText::new(&proc.detail)
-                        .size(11.5)
-                        .monospace()
-                        .color(TEXT_DIM),
-                )
-                .truncate(),
+
+    if indented {
+        cell(ui, rect, cols.name, left, |ui| {
+            ui.add_space(12.0);
+            ui.add(
+                egui::Label::new(RichText::new(&proc.display_name).size(13.5).color(TEXT_DIM))
+                    .truncate(),
             );
-            path_resp.on_hover_text(&proc.detail);
-        }
-    });
+        });
+    } else {
+        cell(ui, rect, cols.name, Layout::top_down(Align::LEFT), |ui| {
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(RichText::new(&proc.display_name).size(14.0).color(TEXT))
+                    .truncate(),
+            );
+            if !proc.detail.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&proc.detail)
+                            .size(11.5)
+                            .monospace()
+                            .color(TEXT_DIM),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&proc.detail);
+            }
+        });
+    }
+
     cell(ui, rect, cols.cpu, right, |ui| {
         ui.label(
             RichText::new(format!("{:.1}%", proc.cpu_usage))
@@ -743,6 +1039,12 @@ fn render_process_row(
                 .color(theme::metric_color(proc.cpu_usage)),
         );
     });
+
+    let (gpu_txt, gpu_col) = format_gpu_cell(proc.gpu_percent, proc.gpu_vram_bytes);
+    cell(ui, rect, cols.gpu, right, |ui| {
+        ui.label(RichText::new(gpu_txt).size(13.0).monospace().color(gpu_col));
+    });
+
     cell(ui, rect, cols.ram, right, |ui| {
         ui.label(
             RichText::new(format_bytes(proc.memory_bytes))
@@ -751,9 +1053,11 @@ fn render_process_row(
                 .color(TEXT),
         );
     });
+
     cell(ui, rect, cols.status, right, |ui| {
-        ui.label(RichText::new(&proc.status_label).size(13.5).color(TEXT_DIM));
+        ui.label(RichText::new(&proc.status_label).size(13.0).color(TEXT_DIM));
     });
+
     cell(ui, rect, cols.action, right, |ui| {
         let (label, col) = if protected {
             ("SISTEMA", TEXT_DIM)
@@ -768,7 +1072,12 @@ fn render_process_row(
             .clicked()
         {
             *pending_kill = Some(PendingKill {
-                process: proc.clone(),
+                pids: vec![proc.pid],
+                label: format!("{}  [PID {}]", proc.display_name, proc.pid),
+                detail: proc.detail.clone(),
+                cpu_usage: proc.cpu_usage,
+                gpu_vram_bytes: proc.gpu_vram_bytes,
+                memory_bytes: proc.memory_bytes,
                 protected,
             });
         }
@@ -802,28 +1111,30 @@ fn render_kill_modal(
         )
         .show(ctx, |ui| {
             ui.label(
-                RichText::new(format!(
-                    "{}  [PID {}]",
-                    pending.process.display_name, pending.process.pid
-                ))
-                .size(15.5)
-                .monospace()
-                .strong()
-                .color(TEXT),
+                RichText::new(&pending.label)
+                    .size(15.5)
+                    .monospace()
+                    .strong()
+                    .color(TEXT),
             );
-            if !pending.process.detail.is_empty() {
+            if !pending.detail.is_empty() {
                 ui.label(
-                    RichText::new(&pending.process.detail)
+                    RichText::new(&pending.detail)
                         .size(12.0)
                         .monospace()
                         .color(TEXT_DIM),
                 );
             }
+            let gpu_part = if pending.gpu_vram_bytes > 0 {
+                format!("  ·  VRAM {}", format_bytes(pending.gpu_vram_bytes))
+            } else {
+                String::new()
+            };
             ui.label(
                 RichText::new(format!(
-                    "CPU {:.1}%  ·  RAM {}",
-                    pending.process.cpu_usage,
-                    format_bytes(pending.process.memory_bytes)
+                    "CPU {:.1}%  ·  RAM {}{gpu_part}",
+                    pending.cpu_usage,
+                    format_bytes(pending.memory_bytes)
                 ))
                 .size(13.5)
                 .monospace()
@@ -867,7 +1178,7 @@ fn render_kill_modal(
                     .clicked()
                 {
                     *action = Some(UiAction::Terminate {
-                        pid: pending.process.pid,
+                        pids: pending.pids.clone(),
                         force: false,
                     });
                     *slot = None;
@@ -886,7 +1197,7 @@ fn render_kill_modal(
                     .clicked()
                 {
                     *action = Some(UiAction::Terminate {
-                        pid: pending.process.pid,
+                        pids: pending.pids.clone(),
                         force: true,
                     });
                     *slot = None;

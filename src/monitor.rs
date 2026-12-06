@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
@@ -61,13 +61,22 @@ impl DiskEntry {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProcessGpuUsage {
+    pub sm_percent: f32,
+    pub vram_bytes: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct ProcessEntry {
     pub pid: u32,
     pub name: String,
+    pub group_name: String,
     pub display_name: String,
     pub detail: String,
     pub cpu_usage: f32,
+    pub gpu_percent: f32,
+    pub gpu_vram_bytes: u64,
     pub memory_bytes: u64,
     pub uid: Option<u32>,
     pub is_zombie: bool,
@@ -125,13 +134,19 @@ impl SystemSnapshot {
     }
 }
 
+#[derive(Clone, Default)]
+struct GpuPollState {
+    metrics: Option<GpuMetrics>,
+    per_pid: HashMap<u32, ProcessGpuUsage>,
+}
+
 pub struct SystemMonitor {
     sys: System,
     disks: Disks,
     pub cpu_history: HistoryBuffer,
     pub gpu_history: HistoryBuffer,
     pub mem_history: HistoryBuffer,
-    gpu_shared: Arc<Mutex<Option<GpuMetrics>>>,
+    gpu_shared: Arc<Mutex<GpuPollState>>,
     tick_count: u64,
     cached_disks: Vec<DiskEntry>,
     self_pid: u32,
@@ -155,14 +170,21 @@ impl SystemMonitor {
             .map(|u| **u);
 
         let cached_disks = collect_disks(&disks);
-        let gpu_shared = Arc::new(Mutex::new(read_gpu_metrics()));
+        let initial_gpu = GpuPollState {
+            metrics: read_gpu_metrics(),
+            per_pid: read_nvidia_process_gpu(),
+        };
+        let gpu_shared = Arc::new(Mutex::new(initial_gpu));
         let gpu_bg = Arc::clone(&gpu_shared);
 
         // Background thread prevents nvidia-smi (~20ms) from ever stalling the UI thread.
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_millis(1500));
-                let sample = read_gpu_metrics();
+                let sample = GpuPollState {
+                    metrics: read_gpu_metrics(),
+                    per_pid: read_nvidia_process_gpu(),
+                };
                 if let Ok(mut guard) = gpu_bg.lock() {
                     *guard = sample;
                 }
@@ -210,7 +232,12 @@ impl SystemMonitor {
         let total_swap = self.sys.total_swap();
         let used_swap = self.sys.used_swap();
 
-        let gpu = self.gpu_shared.lock().ok().and_then(|g| g.clone());
+        let gpu_state = self
+            .gpu_shared
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let gpu = gpu_state.metrics;
         self.cpu_history.push(global_cpu);
         self.gpu_history
             .push(gpu.as_ref().map(|g| g.usage_percent).unwrap_or(0.0));
@@ -230,17 +257,22 @@ impl SystemMonitor {
             // Exclude OS threads (e.g. ThreadPoolForeg) that duplicate parent RSS
             .filter(|p| p.thread_kind().is_none())
             .map(|p| {
+                let pid = p.pid().as_u32();
                 let status = p.status();
                 let raw_name = p.name().to_string_lossy().into_owned();
-                let (display_name, detail) =
+                let (group_name, display_name, detail) =
                     build_process_labels(&raw_name, p.exe(), p.cmd(), home);
+                let p_gpu = gpu_state.per_pid.get(&pid).copied().unwrap_or_default();
                 ProcessEntry {
-                    pid: p.pid().as_u32(),
+                    pid,
                     name: raw_name,
+                    group_name,
                     display_name,
                     detail,
                     // Normalize to 0..100% of total machine capacity
                     cpu_usage: (p.cpu_usage() / core_count).clamp(0.0, 100.0),
+                    gpu_percent: p_gpu.sm_percent,
+                    gpu_vram_bytes: p_gpu.vram_bytes,
                     memory_bytes: p.memory(),
                     uid: p.user_id().map(|u| **u),
                     is_zombie: matches!(status, ProcessStatus::Zombie),
@@ -263,6 +295,30 @@ impl SystemMonitor {
             processes,
             current_uid: self.current_uid,
             self_pid: self.self_pid,
+        }
+    }
+
+    pub fn terminate_processes(&self, pids: &[u32], force: bool) -> Result<String, String> {
+        if pids.len() == 1 {
+            return self.terminate_process(pids[0], force);
+        }
+        let sig_name = if force { "SIGKILL" } else { "SIGTERM" };
+        let mut ok_count = 0usize;
+        let mut fail_count = 0usize;
+        for &pid in pids {
+            match self.terminate_process(pid, force) {
+                Ok(_) => ok_count += 1,
+                Err(_) => fail_count += 1,
+            }
+        }
+        if ok_count > 0 && fail_count == 0 {
+            Ok(format!("Señal {sig_name} enviada a {ok_count} procesos."))
+        } else if ok_count > 0 {
+            Ok(format!(
+                "Señal {sig_name} enviada a {ok_count} procesos ({fail_count} sin permiso o ya cerrados)."
+            ))
+        } else {
+            Err(format!("No se pudo cerrar ninguno de los {fail_count} procesos."))
         }
     }
 
@@ -299,7 +355,7 @@ pub fn build_process_labels(
     exe: Option<&Path>,
     cmd: &[OsString],
     home_dir: Option<&str>,
-) -> (String, String) {
+) -> (String, String, String) {
     let exe_str = exe.map(|p| p.to_string_lossy().into_owned());
     let base_name = exe
         .and_then(|p| p.file_name())
@@ -343,7 +399,7 @@ pub fn build_process_labels(
         .unwrap_or_default();
     let detail = shorten_home(&raw_path, home_dir);
 
-    (display_name, detail)
+    (base_name, display_name, detail)
 }
 
 fn shorten_home(path: &str, home_dir: Option<&str>) -> String {
@@ -457,6 +513,64 @@ fn read_nvidia_gpu() -> Option<GpuMetrics> {
     }
     let text = String::from_utf8_lossy(&output.stdout);
     text.lines().next().and_then(parse_nvidia_smi_line)
+}
+
+pub fn parse_nvidia_pmon(output: &str) -> HashMap<u32, ProcessGpuUsage> {
+    let mut map: HashMap<u32, ProcessGpuUsage> = HashMap::new();
+    let mut pid_idx = None;
+    let mut sm_idx = None;
+    let mut fb_idx = None;
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(header) = trimmed.strip_prefix('#') {
+            let cols: Vec<&str> = header.split_whitespace().collect();
+            if cols.contains(&"pid") {
+                pid_idx = cols.iter().position(|&c| c == "pid");
+                sm_idx = cols.iter().position(|&c| c == "sm");
+                fb_idx = cols.iter().position(|&c| c == "fb");
+            }
+            continue;
+        }
+        let Some(pi) = pid_idx else {
+            continue;
+        };
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        let Some(pid) = parts.get(pi).and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let sm = sm_idx
+            .and_then(|i| parts.get(i))
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(0.0)
+            .clamp(0.0, 100.0);
+        let fb_mb = fb_idx
+            .and_then(|i| parts.get(i))
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+
+        let entry = map.entry(pid).or_default();
+        entry.sm_percent = (entry.sm_percent + sm).clamp(0.0, 100.0);
+        entry.vram_bytes = entry.vram_bytes.saturating_add(fb_mb * 1024 * 1024);
+    }
+
+    map
+}
+
+fn read_nvidia_process_gpu() -> HashMap<u32, ProcessGpuUsage> {
+    let Ok(output) = Command::new("nvidia-smi")
+        .args(["pmon", "-c", "1", "-s", "um"])
+        .output()
+    else {
+        return HashMap::new();
+    };
+    if !output.status.success() {
+        return HashMap::new();
+    }
+    parse_nvidia_pmon(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn drm_card_paths() -> Vec<std::path::PathBuf> {
@@ -631,7 +745,7 @@ mod tests {
 
     #[test]
     fn builds_specific_process_labels_and_short_home_path() {
-        let (name, path) = build_process_labels(
+        let (group, name, path) = build_process_labels(
             "node",
             Some(Path::new("/home/markus/app/node")),
             &[
@@ -641,16 +755,35 @@ mod tests {
             ],
             Some("/home/markus"),
         );
+        assert_eq!(group, "node");
         assert_eq!(name, "node · server.js");
         assert_eq!(path, "~/app/node");
 
-        let (chrome_name, chrome_path) = build_process_labels(
+        let (chrome_group, chrome_name, chrome_path) = build_process_labels(
             "chrome",
             Some(Path::new("/opt/google/chrome/chrome")),
             &[OsString::from("chrome"), OsString::from("--type=renderer")],
             Some("/home/markus"),
         );
+        assert_eq!(chrome_group, "chrome");
         assert_eq!(chrome_name, "chrome · renderer");
         assert_eq!(chrome_path, "/opt/google/chrome/chrome");
+    }
+
+    #[test]
+    fn parses_nvidia_pmon_per_process_usage() {
+        let sample = "\
+# gpu         pid   type     sm    mem    enc    dec    jpg    ofa     fb   ccpm    command
+# Idx           #    C/G      %      %      %      %      %      %     MB     MB    name
+    0        4201      G     18      5      0      0      0      0    512      0    chrome
+    0        4202      C      -      -      -      -      -      -   1024      0    python3
+";
+        let map = parse_nvidia_pmon(sample);
+        let p1 = map.get(&4201).expect("pid 4201");
+        assert_eq!(p1.sm_percent, 18.0);
+        assert_eq!(p1.vram_bytes, 512 * 1024 * 1024);
+        let p2 = map.get(&4202).expect("pid 4202");
+        assert_eq!(p2.sm_percent, 0.0);
+        assert_eq!(p2.vram_bytes, 1024 * 1024 * 1024);
     }
 }

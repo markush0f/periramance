@@ -56,8 +56,8 @@ impl eframe::App for PeriramanceApp {
             &self.monitor.mem_history,
         ) {
             match action {
-                UiAction::Terminate { pid, force } => {
-                    match self.monitor.terminate_process(pid, force) {
+                UiAction::Terminate { pids, force } => {
+                    match self.monitor.terminate_processes(&pids, force) {
                         Ok(msg) => {
                             self.ui_state.status_banner = Some((true, msg));
                             self.refresh_now();

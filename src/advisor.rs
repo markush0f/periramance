@@ -79,9 +79,12 @@ mod tests {
         ProcessEntry {
             pid,
             name: name.to_string(),
+            group_name: name.to_string(),
             display_name: name.to_string(),
             detail: format!("/usr/bin/{name}"),
             cpu_usage: 10.0,
+            gpu_percent: 0.0,
+            gpu_vram_bytes: 0,
             memory_bytes: 100 * 1024 * 1024,
             uid,
             is_zombie: false,
