@@ -254,9 +254,9 @@ fn render_top_bar(
     battery: Option<&BatteryInfo>,
 ) {
     let avail_w = ui.available_width();
-    let compact = avail_w < 1120.0;
-    let logo_size = if avail_w < 700.0 { 36.0 } else { 48.0 };
-    let storage_lbl = if avail_w < 1260.0 {
+    let compact = avail_w < 1440.0;
+    let logo_size = if avail_w < 700.0 { 36.0 } else { 44.0 };
+    let storage_lbl = if avail_w < 900.0 {
         format!("DISCOS [{disk_count}]")
     } else {
         format!("ALMACENAMIENTO [{disk_count}]")
@@ -2204,8 +2204,8 @@ fn compute_cols(total_w: f32) -> TableCols {
     let gpu_w = if show_gpu { 100.0 } else { 0.0 };
     let ram_w = 102.0;
     let status_w = if show_status { 80.0 } else { 0.0 };
-    let action_w = 90.0;
-    let gap = 10.0;
+    let action_w = 114.0;
+    let gap = 12.0;
 
     let mut fixed = cpu_w + ram_w + action_w + gap * 3.0;
     if show_pid {
