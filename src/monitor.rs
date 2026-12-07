@@ -85,12 +85,32 @@ pub struct ProcessGpuUsage {
 }
 
 #[derive(Clone, Debug)]
+pub struct NetInterface {
+    pub name: String,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_bps: f32,
+    pub tx_bps: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct BatteryInfo {
+    pub capacity_pct: u8,
+    pub status: String,
+    pub power_watts: Option<f32>,
+    pub remaining_mins: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
 pub struct ProcessEntry {
     pub pid: u32,
     pub name: String,
     pub group_name: String,
     pub display_name: String,
     pub detail: String,
+    pub cmd_line: String,
+    pub cwd: String,
+    pub run_time_secs: u64,
     pub cpu_usage: f32,
     pub gpu_percent: f32,
     pub gpu_vram_bytes: u64,
@@ -139,6 +159,12 @@ pub struct SystemSnapshot {
     pub disk_read_bps: f32,
     pub disk_write_bps: f32,
     pub nvme_temp_celsius: Option<f32>,
+    pub net_interfaces: Vec<NetInterface>,
+    pub net_rx_bps: f32,
+    pub net_tx_bps: f32,
+    pub session_rx_bytes: u64,
+    pub session_tx_bytes: u64,
+    pub battery: Option<BatteryInfo>,
     pub processes: Vec<ProcessEntry>,
     pub current_uid: Option<u32>,
     pub self_pid: u32,
@@ -175,8 +201,13 @@ pub struct SystemMonitor {
     pub mem_history: HistoryBuffer,
     pub disk_read_history: HistoryBuffer,
     pub disk_write_history: HistoryBuffer,
+    pub net_rx_history: HistoryBuffer,
+    pub net_tx_history: HistoryBuffer,
     gpu_shared: Arc<Mutex<GpuPollState>>,
     last_disk_io: Option<(u64, u64, Instant)>,
+    last_net_io: Option<(HashMap<String, (u64, u64)>, Instant)>,
+    session_rx_bytes: u64,
+    session_tx_bytes: u64,
     tick_count: u64,
     cached_disks: Vec<DiskEntry>,
     self_pid: u32,
@@ -222,6 +253,7 @@ impl SystemMonitor {
         });
 
         let last_disk_io = read_diskstats_totals().map(|(r, w)| (r, w, Instant::now()));
+        let last_net_io = read_net_dev().map(|m| (m, Instant::now()));
 
         Self {
             sys,
@@ -232,8 +264,13 @@ impl SystemMonitor {
             mem_history: HistoryBuffer::new(HISTORY_CAPACITY),
             disk_read_history: HistoryBuffer::new(HISTORY_CAPACITY),
             disk_write_history: HistoryBuffer::new(HISTORY_CAPACITY),
+            net_rx_history: HistoryBuffer::new(HISTORY_CAPACITY),
+            net_tx_history: HistoryBuffer::new(HISTORY_CAPACITY),
             gpu_shared,
             last_disk_io,
+            last_net_io,
+            session_rx_bytes: 0,
+            session_tx_bytes: 0,
             tick_count: 0,
             cached_disks,
             self_pid,
@@ -315,6 +352,48 @@ impl SystemMonitor {
         self.disk_write_history
             .push(disk_write_bps / (1024.0 * 1024.0));
 
+        // Live network rx/tx from /proc/net/dev
+        let (mut net_rx_bps, mut net_tx_bps) = (0.0_f32, 0.0_f32);
+        let mut net_interfaces = Vec::new();
+        if let Some(cur_net) = read_net_dev() {
+            let now = Instant::now();
+            let dt = self
+                .last_net_io
+                .as_ref()
+                .map(|(_, t)| now.duration_since(*t).as_secs_f64())
+                .unwrap_or(0.0);
+
+            for (iface, &(rx, tx)) in &cur_net {
+                let (mut rx_rate, mut tx_rate) = (0.0_f32, 0.0_f32);
+                if dt > 0.05
+                    && let Some((prev_map, _)) = &self.last_net_io
+                    && let Some(&(prx, ptx)) = prev_map.get(iface)
+                {
+                    let drx = rx.saturating_sub(prx);
+                    let dtx = tx.saturating_sub(ptx);
+                    rx_rate = (drx as f64 / dt) as f32;
+                    tx_rate = (dtx as f64 / dt) as f32;
+                    self.session_rx_bytes = self.session_rx_bytes.saturating_add(drx);
+                    self.session_tx_bytes = self.session_tx_bytes.saturating_add(dtx);
+                    net_rx_bps += rx_rate;
+                    net_tx_bps += tx_rate;
+                }
+                net_interfaces.push(NetInterface {
+                    name: iface.clone(),
+                    rx_bytes: rx,
+                    tx_bytes: tx,
+                    rx_bps: rx_rate,
+                    tx_bps: tx_rate,
+                });
+            }
+            net_interfaces.sort_by(|a, b| a.name.cmp(&b.name));
+            self.last_net_io = Some((cur_net, now));
+        }
+        self.net_rx_history.push(net_rx_bps / (1024.0 * 1024.0));
+        self.net_tx_history.push(net_tx_bps / (1024.0 * 1024.0));
+
+        let battery = read_battery_info();
+
         let core_count = per_core_cpu.len().max(1) as f32;
         let home = self.home_dir.as_deref();
         let processes: Vec<ProcessEntry> = self
@@ -329,6 +408,16 @@ impl SystemMonitor {
                 let raw_name = p.name().to_string_lossy().into_owned();
                 let (group_name, display_name, detail) =
                     build_process_labels(&raw_name, p.exe(), p.cmd(), home);
+                let cmd_line = p
+                    .cmd()
+                    .iter()
+                    .map(|a| a.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let cwd = p
+                    .cwd()
+                    .map(|c| shorten_home(&c.to_string_lossy(), home))
+                    .unwrap_or_default();
                 let p_gpu = gpu_state.per_pid.get(&pid).copied().unwrap_or_default();
                 let disk_io = p.disk_usage();
                 ProcessEntry {
@@ -337,6 +426,9 @@ impl SystemMonitor {
                     group_name,
                     display_name,
                     detail,
+                    cmd_line,
+                    cwd,
+                    run_time_secs: p.run_time(),
                     // Normalize to 0..100% of total machine capacity
                     cpu_usage: (p.cpu_usage() / core_count).clamp(0.0, 100.0),
                     gpu_percent: p_gpu.sm_percent,
@@ -368,6 +460,12 @@ impl SystemMonitor {
             disk_read_bps,
             disk_write_bps,
             nvme_temp_celsius,
+            net_interfaces,
+            net_rx_bps,
+            net_tx_bps,
+            session_rx_bytes: self.session_rx_bytes,
+            session_tx_bytes: self.session_tx_bytes,
+            battery,
             processes,
             current_uid: self.current_uid,
             self_pid: self.self_pid,
@@ -425,6 +523,7 @@ fn process_refresh_kind() -> ProcessRefreshKind {
         .with_user(UpdateKind::OnlyIfNotSet)
         .with_exe(UpdateKind::OnlyIfNotSet)
         .with_cmd(UpdateKind::OnlyIfNotSet)
+        .with_cwd(UpdateKind::OnlyIfNotSet)
 }
 
 pub fn build_process_labels(
@@ -813,6 +912,129 @@ fn read_intel_sysfs_gpu() -> Option<GpuMetrics> {
     None
 }
 
+pub fn parse_proc_net_dev(content: &str) -> HashMap<String, (u64, u64)> {
+    let mut map = HashMap::new();
+    for line in content.lines().skip(2) {
+        let Some((iface_part, data_part)) = line.split_once(':') else {
+            continue;
+        };
+        let iface = iface_part.trim();
+        if iface.is_empty() || iface == "lo" {
+            continue;
+        }
+        let cols: Vec<&str> = data_part.split_whitespace().collect();
+        if cols.len() < 9 {
+            continue;
+        }
+        if let (Ok(rx), Ok(tx)) = (cols[0].parse::<u64>(), cols[8].parse::<u64>()) {
+            map.insert(iface.to_string(), (rx, tx));
+        }
+    }
+    map
+}
+
+fn read_net_dev() -> Option<HashMap<String, (u64, u64)>> {
+    let content = std::fs::read_to_string("/proc/net/dev").ok()?;
+    Some(parse_proc_net_dev(&content))
+}
+
+fn read_sys_u64(path: &Path) -> Option<u64> {
+    std::fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()
+}
+
+fn read_battery_info() -> Option<BatteryInfo> {
+    let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
+    let mut bats: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("BAT"))
+        })
+        .collect();
+    bats.sort();
+    let dir = bats.into_iter().next()?;
+
+    let capacity_pct = read_sys_u64(&dir.join("capacity"))?.min(100) as u8;
+    let raw_status = std::fs::read_to_string(dir.join("status"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let status = match raw_status.as_str() {
+        "Charging" => "Cargando".to_string(),
+        "Discharging" => "Batería".to_string(),
+        "Full" | "Not charging" => "Conectado".to_string(),
+        other => other.to_string(),
+    };
+
+    let power_watts = if let Some(p_uw) = read_sys_u64(&dir.join("power_now")) {
+        Some(p_uw as f32 / 1_000_000.0)
+    } else if let (Some(c_ua), Some(v_uv)) = (
+        read_sys_u64(&dir.join("current_now")),
+        read_sys_u64(&dir.join("voltage_now")),
+    ) {
+        Some((c_ua as f64 * v_uv as f64 / 1e12) as f32)
+    } else {
+        None
+    };
+
+    let remaining_mins = match raw_status.as_str() {
+        "Discharging" => {
+            if let (Some(e_now), Some(p_uw)) = (
+                read_sys_u64(&dir.join("energy_now")),
+                read_sys_u64(&dir.join("power_now")).filter(|&v| v > 0),
+            ) {
+                Some(((e_now as f64 / p_uw as f64) * 60.0).round() as u32)
+            } else if let (Some(c_now), Some(i_now)) = (
+                read_sys_u64(&dir.join("charge_now")),
+                read_sys_u64(&dir.join("current_now")).filter(|&v| v > 0),
+            ) {
+                Some(((c_now as f64 / i_now as f64) * 60.0).round() as u32)
+            } else {
+                None
+            }
+        }
+        "Charging" => {
+            if let (Some(e_now), Some(e_full), Some(p_uw)) = (
+                read_sys_u64(&dir.join("energy_now")),
+                read_sys_u64(&dir.join("energy_full")),
+                read_sys_u64(&dir.join("power_now")).filter(|&v| v > 0),
+            ) {
+                Some(((e_full.saturating_sub(e_now) as f64 / p_uw as f64) * 60.0).round() as u32)
+            } else if let (Some(c_now), Some(c_full), Some(i_now)) = (
+                read_sys_u64(&dir.join("charge_now")),
+                read_sys_u64(&dir.join("charge_full")),
+                read_sys_u64(&dir.join("current_now")).filter(|&v| v > 0),
+            ) {
+                Some(((c_full.saturating_sub(c_now) as f64 / i_now as f64) * 60.0).round() as u32)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    Some(BatteryInfo {
+        capacity_pct,
+        status,
+        power_watts,
+        remaining_mins,
+    })
+}
+
+pub fn format_duration(secs: u64) -> String {
+    if secs >= 86400 {
+        format!("{}d {}h", secs / 86400, (secs % 86400) / 3600)
+    } else if secs >= 3600 {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    } else if secs >= 60 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
 pub fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
@@ -940,5 +1162,20 @@ mod tests {
         let p2 = map.get(&4202).expect("pid 4202");
         assert_eq!(p2.sm_percent, 0.0);
         assert_eq!(p2.vram_bytes, 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn parses_proc_net_dev_skips_loopback() {
+        let sample = "\
+Inter-|   Receive | Transmit
+ face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed
+    lo: 999 0 0 0 0 0 0 0 999 0 0 0 0 0 0 0
+ wlan0: 123456 10 0 0 0 0 0 0 654321 20 0 0 0 0 0 0
+";
+        let map = parse_proc_net_dev(sample);
+        assert!(!map.contains_key("lo"));
+        assert_eq!(map.get("wlan0"), Some(&(123456, 654321)));
+        assert_eq!(format_duration(3665), "1h 1m");
+        assert_eq!(format_duration(45), "45s");
     }
 }
