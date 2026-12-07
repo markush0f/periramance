@@ -1350,9 +1350,12 @@ fn render_devices(
         theme::draw_hairline_h(ui);
         ui.add_space(16.0);
 
+        let mut left_action = None;
+        let mut right_action = None;
         render_two_way(
             ui,
             |ui| {
+                let action = &mut left_action;
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("BLUETOOTH")
@@ -1554,6 +1557,7 @@ fn render_devices(
                     }
             },
             |ui| {
+                let action = &mut right_action;
                 ui.label(
                     RichText::new("UNIDADES EXTERNAS (USB / CABLE)")
                         .size(13.5)
@@ -1718,6 +1722,9 @@ fn render_devices(
                     }
             },
         );
+        if let Some(a) = left_action.or(right_action) {
+            *action = Some(a);
+        }
     });
 }
 
