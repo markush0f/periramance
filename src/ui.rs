@@ -20,6 +20,7 @@ pub enum ActiveTab {
     Processes,
     Storage,
     Network,
+    System,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +185,7 @@ pub fn render(
                 ActiveTab::Processes => render_processes(ui, state, snapshot),
                 ActiveTab::Storage => render_storage(ui, snapshot, monitor),
                 ActiveTab::Network => render_network(ui, snapshot, monitor),
+                ActiveTab::System => render_system_info(ctx, ui, state, snapshot, monitor),
             }
         });
 
@@ -222,6 +224,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState) {
             state.active_tab = ActiveTab::Storage;
         } else if i.key_pressed(egui::Key::Num4) {
             state.active_tab = ActiveTab::Network;
+        } else if i.key_pressed(egui::Key::Num5) {
+            state.active_tab = ActiveTab::System;
         } else if i.key_pressed(egui::Key::Space) {
             state.paused = !state.paused;
         } else if i.key_pressed(egui::Key::Slash) {
@@ -269,6 +273,8 @@ fn render_top_bar(
         );
         ui.add_space(12.0);
         tab_link(ui, &mut state.active_tab, ActiveTab::Network, "RED");
+        ui.add_space(12.0);
+        tab_link(ui, &mut state.active_tab, ActiveTab::System, "SISTEMA");
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let pause_label = if state.paused { "REANUDAR" } else { "PAUSAR" };
@@ -1217,6 +1223,310 @@ fn render_network(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
                 );
             }
         }
+    });
+}
+
+fn info_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [140.0, 22.0],
+            egui::Label::new(RichText::new(label).size(12.5).monospace().color(TEXT_DIM)),
+        );
+        ui.add(
+            egui::Label::new(RichText::new(value).size(13.5).monospace().color(TEXT)).wrap(),
+        );
+    });
+    ui.add_space(2.0);
+}
+
+fn render_system_info(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    state: &mut UiState,
+    snapshot: &SystemSnapshot,
+    monitor: &SystemMonitor,
+) {
+    let info = &monitor.info;
+    let primary_ip = info
+        .ip_addresses
+        .iter()
+        .find(|a| a.state == "UP" && !a.ipv4.is_empty())
+        .or_else(|| info.ip_addresses.iter().find(|a| !a.ipv4.is_empty()))
+        .and_then(|a| a.ipv4.first())
+        .map(|cidr| cidr.split('/').next().unwrap_or(cidr).to_string());
+
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let title = if !info.model.is_empty() {
+                format!("{} · {}", info.model, info.hostname)
+            } else {
+                info.hostname.clone()
+            };
+            ui.label(
+                RichText::new(title)
+                    .size(18.0)
+                    .monospace()
+                    .strong()
+                    .color(TEXT),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        Button::new(
+                            RichText::new("COPIAR RESUMEN")
+                                .size(12.5)
+                                .monospace()
+                                .color(IRA_VIOLET_HI),
+                        )
+                        .fill(Color32::TRANSPARENT),
+                    )
+                    .clicked()
+                {
+                    let summary = format!(
+                        "Host: {}\nEquipo: {} {}\nOS: {} (Kernel {})\nCPU: {} ({}C/{}T)\nRAM: {}\nGPU: {}\nIP: {}\nGateway: {}",
+                        info.hostname,
+                        info.vendor,
+                        info.model,
+                        info.os_name,
+                        info.kernel,
+                        info.cpu_brand,
+                        info.physical_cores,
+                        info.logical_cores,
+                        format_bytes(snapshot.total_memory),
+                        info.gpus.join(", "),
+                        primary_ip.as_deref().unwrap_or("—"),
+                        info.gateway.as_deref().unwrap_or("—"),
+                    );
+                    ctx.copy_text(summary);
+                    state.status_banner = Some((true, "Resumen del sistema copiado.".into()));
+                }
+            });
+        });
+
+        ui.add_space(12.0);
+        theme::draw_hairline_h(ui);
+        ui.add_space(16.0);
+
+        let cols_resp = ui.columns(2, |cols| {
+            // LEFT: OS + Hardware
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 2))
+                .show(&mut cols[0], |ui| {
+                    ui.label(
+                        RichText::new("SISTEMA OPERATIVO")
+                            .size(13.0)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                    );
+                    ui.add_space(8.0);
+                    info_row(ui, "DISTRIBUCIÓN", &info.os_name);
+                    info_row(ui, "KERNEL", &info.kernel);
+                    info_row(ui, "ARQUITECTURA", &info.arch);
+                    info_row(ui, "HOSTNAME", &info.hostname);
+                    info_row(ui, "ENCENDIDO", &format_duration(snapshot.uptime_secs));
+                    info_row(ui, "USUARIO / SHELL", &format!("{} · {}", info.user, info.shell));
+                    info_row(
+                        ui,
+                        "SESIÓN GRÁFICA",
+                        &format!("{} ({})", info.desktop_env, info.session_type),
+                    );
+
+                    ui.add_space(16.0);
+                    theme::draw_hairline_h(ui);
+                    ui.add_space(14.0);
+
+                    ui.label(
+                        RichText::new("HARDWARE")
+                            .size(13.0)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                    );
+                    ui.add_space(8.0);
+                    if !info.vendor.is_empty() || !info.model.is_empty() {
+                        info_row(
+                            ui,
+                            "EQUIPO",
+                            &format!("{} {}", info.vendor, info.model).trim().to_string(),
+                        );
+                    }
+                    if !info.board.is_empty() || !info.bios_version.is_empty() {
+                        info_row(
+                            ui,
+                            "PLACA / BIOS",
+                            &format!("{} · BIOS {}", info.board, info.bios_version),
+                        );
+                    }
+                    info_row(ui, "PROCESADOR", &info.cpu_brand);
+                    info_row(
+                        ui,
+                        "NÚCLEOS",
+                        &format!(
+                            "{} físicos / {} hilos",
+                            info.physical_cores, info.logical_cores
+                        ),
+                    );
+                    info_row(
+                        ui,
+                        "MEMORIA",
+                        &format!(
+                            "{} RAM · {} Swap",
+                            format_bytes(snapshot.total_memory),
+                            format_bytes(snapshot.total_swap)
+                        ),
+                    );
+                    for (idx, gpu) in info.gpus.iter().enumerate() {
+                        let lbl = if idx == 0 { "GPU" } else { "GPU 2" };
+                        info_row(ui, lbl, gpu);
+                    }
+                    for (dev, model) in &info.storage_models {
+                        info_row(ui, &format!("DISCO {dev}"), model);
+                    }
+                });
+
+            // RIGHT: Network & IP + I/O Devices
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 2))
+                .show(&mut cols[1], |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("RED E IP")
+                                .size(13.0)
+                                .monospace()
+                                .strong()
+                                .color(IRA_VIOLET_HI),
+                        );
+                        if let Some(ip) = &primary_ip {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        Button::new(
+                                            RichText::new("COPIAR IP")
+                                                .size(12.0)
+                                                .monospace()
+                                                .color(IRA_LILAC),
+                                        )
+                                        .fill(Color32::TRANSPARENT),
+                                    )
+                                    .clicked()
+                                {
+                                    ctx.copy_text(ip.clone());
+                                    state.status_banner = Some((true, format!("IP {ip} copiada.")));
+                                }
+                            });
+                        }
+                    });
+                    ui.add_space(6.0);
+
+                    ui.label(
+                        RichText::new(primary_ip.as_deref().unwrap_or("Sin IP local"))
+                            .size(32.0)
+                            .monospace()
+                            .strong()
+                            .color(if primary_ip.is_some() { TEXT } else { TEXT_DIM }),
+                    );
+                    ui.add_space(10.0);
+
+                    if let Some(gw) = &info.gateway {
+                        info_row(ui, "GATEWAY", gw);
+                    }
+                    if !info.dns_servers.is_empty() {
+                        info_row(ui, "DNS", &info.dns_servers.join(", "));
+                    }
+
+                    if !info.ip_addresses.is_empty() {
+                        ui.add_space(8.0);
+                        for net in &info.ip_addresses {
+                            let state_col = if net.state == "UP" {
+                                IRA_VIOLET_HI
+                            } else {
+                                TEXT_DIM
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&net.iface)
+                                        .size(13.5)
+                                        .monospace()
+                                        .strong()
+                                        .color(TEXT),
+                                );
+                                ui.label(
+                                    RichText::new(&net.state)
+                                        .size(12.0)
+                                        .monospace()
+                                        .color(state_col),
+                                );
+                                if !net.mac.is_empty() {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(&net.mac)
+                                                    .size(12.0)
+                                                    .monospace()
+                                                    .color(TEXT_DIM),
+                                            );
+                                        },
+                                    );
+                                }
+                            });
+                            if !net.ipv4.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("  IPv4  {}", net.ipv4.join("  ")))
+                                        .size(12.5)
+                                        .monospace()
+                                        .color(IRA_LILAC),
+                                );
+                            }
+                            if !net.ipv6.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("  IPv6  {}", net.ipv6.join("  ")))
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(TEXT_DIM),
+                                );
+                            }
+                            ui.add_space(6.0);
+                        }
+                    }
+
+                    ui.add_space(14.0);
+                    theme::draw_hairline_h(ui);
+                    ui.add_space(14.0);
+
+                    ui.label(
+                        RichText::new("DISPOSITIVOS I/O (USB)")
+                            .size(13.0)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                    );
+                    ui.add_space(8.0);
+                    if info.usb_devices.is_empty() {
+                        ui.label(
+                            RichText::new("Sin periféricos USB detectados.")
+                                .size(13.0)
+                                .color(TEXT_DIM),
+                        );
+                    } else {
+                        for dev in &info.usb_devices {
+                            ui.label(
+                                RichText::new(format!("— {dev}"))
+                                    .size(13.0)
+                                    .monospace()
+                                    .color(TEXT),
+                            );
+                        }
+                    }
+                });
+
+            (cols[0].min_rect(), cols[1].min_rect())
+        });
+        draw_column_dividers(ui, &[cols_resp.0, cols_resp.1]);
     });
 }
 

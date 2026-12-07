@@ -143,12 +143,47 @@ impl GpuMetrics {
 }
 
 #[derive(Clone, Debug)]
+pub struct NetworkAddress {
+    pub iface: String,
+    pub state: String,
+    pub ipv4: Vec<String>,
+    pub ipv6: Vec<String>,
+    pub mac: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct SystemInfo {
+    pub hostname: String,
+    pub os_name: String,
+    pub kernel: String,
+    pub arch: String,
+    pub user: String,
+    pub shell: String,
+    pub desktop_env: String,
+    pub session_type: String,
+    pub vendor: String,
+    pub model: String,
+    pub board: String,
+    pub bios_version: String,
+    pub cpu_brand: String,
+    pub physical_cores: usize,
+    pub logical_cores: usize,
+    pub gpus: Vec<String>,
+    pub storage_models: Vec<(String, String)>,
+    pub usb_devices: Vec<String>,
+    pub ip_addresses: Vec<NetworkAddress>,
+    pub gateway: Option<String>,
+    pub dns_servers: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct SystemSnapshot {
     pub global_cpu: f32,
     pub per_core_cpu: Vec<f32>,
     pub cpu_freq_ghz: f32,
     pub cpu_temp_celsius: Option<f32>,
     pub load_avg: (f64, f64, f64),
+    pub uptime_secs: u64,
     pub gpu: Option<GpuMetrics>,
     pub used_memory: u64,
     pub available_memory: u64,
@@ -195,6 +230,7 @@ struct GpuPollState {
 pub struct SystemMonitor {
     sys: System,
     disks: Disks,
+    pub info: SystemInfo,
     pub cpu_history: HistoryBuffer,
     pub gpu_history: HistoryBuffer,
     pub gpu_vram_history: HistoryBuffer,
@@ -254,10 +290,12 @@ impl SystemMonitor {
 
         let last_disk_io = read_diskstats_totals().map(|(r, w)| (r, w, Instant::now()));
         let last_net_io = read_net_dev().map(|m| (m, Instant::now()));
+        let info = collect_system_info(&sys);
 
         Self {
             sys,
             disks,
+            info,
             cpu_history: HistoryBuffer::new(HISTORY_CAPACITY),
             gpu_history: HistoryBuffer::new(HISTORY_CAPACITY),
             gpu_vram_history: HistoryBuffer::new(HISTORY_CAPACITY),
@@ -290,10 +328,11 @@ impl SystemMonitor {
             process_refresh_kind(),
         );
 
-        // Disks change slowly; refresh every 5 ticks to keep overhead minimal.
+        // Disks & network addresses change slowly; refresh every 5 ticks.
         if self.tick_count > 0 && self.tick_count % 5 == 0 {
             self.disks.refresh(true);
             self.cached_disks = collect_disks(&self.disks);
+            self.refresh_network_info();
         }
         self.tick_count = self.tick_count.wrapping_add(1);
 
@@ -450,6 +489,7 @@ impl SystemMonitor {
             cpu_freq_ghz,
             cpu_temp_celsius,
             load_avg: (load.one, load.five, load.fifteen),
+            uptime_secs: System::uptime(),
             gpu,
             used_memory,
             available_memory,
@@ -470,6 +510,13 @@ impl SystemMonitor {
             current_uid: self.current_uid,
             self_pid: self.self_pid,
         }
+    }
+
+    pub fn refresh_network_info(&mut self) {
+        self.info.ip_addresses = read_ip_addresses();
+        self.info.gateway = read_default_gateway();
+        self.info.dns_servers = read_dns_servers();
+        self.info.usb_devices = read_usb_devices();
     }
 
     pub fn terminate_processes(&self, pids: &[u32], force: bool) -> Result<String, String> {
@@ -1023,6 +1070,191 @@ fn read_battery_info() -> Option<BatteryInfo> {
     })
 }
 
+fn read_trimmed(path: &str) -> String {
+    std::fs::read_to_string(path)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn collect_system_info(sys: &System) -> SystemInfo {
+    let cpu_brand = sys
+        .cpus()
+        .first()
+        .map(|c| c.brand().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Desconocido".to_string());
+
+    SystemInfo {
+        hostname: System::host_name().unwrap_or_else(|| "—".into()),
+        os_name: System::long_os_version()
+            .or_else(System::name)
+            .unwrap_or_else(|| "Linux".into()),
+        kernel: System::kernel_version().unwrap_or_else(|| "—".into()),
+        arch: std::env::consts::ARCH.to_string(),
+        user: std::env::var("USER").unwrap_or_else(|_| "—".into()),
+        shell: std::env::var("SHELL")
+            .ok()
+            .and_then(|s| Path::new(&s).file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "—".into()),
+        desktop_env: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "—".into()),
+        session_type: std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "—".into()),
+        vendor: read_trimmed("/sys/devices/virtual/dmi/id/sys_vendor"),
+        model: read_trimmed("/sys/devices/virtual/dmi/id/product_name"),
+        board: read_trimmed("/sys/devices/virtual/dmi/id/board_name"),
+        bios_version: read_trimmed("/sys/devices/virtual/dmi/id/bios_version"),
+        cpu_brand,
+        physical_cores: System::physical_core_count().unwrap_or(0),
+        logical_cores: sys.cpus().len(),
+        gpus: read_gpu_list(),
+        storage_models: read_storage_models(),
+        usb_devices: read_usb_devices(),
+        ip_addresses: read_ip_addresses(),
+        gateway: read_default_gateway(),
+        dns_servers: read_dns_servers(),
+    }
+}
+
+fn read_gpu_list() -> Vec<String> {
+    let mut gpus = Vec::new();
+    if let Ok(out) = Command::new("lspci").output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let lower = line.to_ascii_lowercase();
+            if lower.contains("vga compatible") || lower.contains("3d controller") {
+                if let Some((_, desc)) = line.split_once(": ") {
+                    gpus.push(desc.trim().to_string());
+                }
+            }
+        }
+    }
+    if gpus.is_empty()
+        && let Some(g) = read_gpu_metrics()
+    {
+        gpus.push(g.name);
+    }
+    gpus
+}
+
+fn read_storage_models() -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir("/sys/block") else {
+        return Vec::new();
+    };
+    let mut list = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_whole_block_disk(&name) {
+            continue;
+        }
+        let model = std::fs::read_to_string(entry.path().join("device/model"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "Disco".to_string());
+        list.push((name, model));
+    }
+    list.sort_by(|a, b| a.0.cmp(&b.0));
+    list
+}
+
+fn read_usb_devices() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir("/sys/bus/usb/devices") else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut devices = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(prod) = std::fs::read_to_string(entry.path().join("product")) else {
+            continue;
+        };
+        let clean = prod.trim().to_string();
+        let lower = clean.to_ascii_lowercase();
+        if clean.is_empty() || lower.contains("host controller") || lower.contains("root hub") {
+            continue;
+        }
+        if seen.insert(clean.clone()) {
+            devices.push(clean);
+        }
+    }
+    devices.sort();
+    devices
+}
+
+pub fn parse_ip_brief_addr(output: &str) -> Vec<NetworkAddress> {
+    let mut list = Vec::new();
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let iface = parts[0].to_string();
+        if iface == "lo" {
+            continue;
+        }
+        let state = parts[1].to_string();
+        let mut ipv4 = Vec::new();
+        let mut ipv6 = Vec::new();
+        for &addr in &parts[2..] {
+            if addr.contains(':') {
+                ipv6.push(addr.to_string());
+            } else if addr.contains('.') {
+                ipv4.push(addr.to_string());
+            }
+        }
+        let mac = read_trimmed(&format!("/sys/class/net/{iface}/address"));
+        list.push(NetworkAddress {
+            iface,
+            state,
+            ipv4,
+            ipv6,
+            mac,
+        });
+    }
+    list
+}
+
+fn read_ip_addresses() -> Vec<NetworkAddress> {
+    let Ok(out) = Command::new("ip").args(["-brief", "addr"]).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_ip_brief_addr(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn parse_proc_net_route_gateway(content: &str) -> Option<String> {
+    for line in content.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 3 && cols[1] == "00000000" {
+            if let Ok(hex) = u32::from_str_radix(cols[2], 16) {
+                let b = hex.to_le_bytes();
+                return Some(format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]));
+            }
+        }
+    }
+    None
+}
+
+fn read_default_gateway() -> Option<String> {
+    let content = std::fs::read_to_string("/proc/net/route").ok()?;
+    parse_proc_net_route_gateway(&content)
+}
+
+pub fn parse_resolv_conf(content: &str) -> Vec<String> {
+    content
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("nameserver"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn read_dns_servers() -> Vec<String> {
+    std::fs::read_to_string("/etc/resolv.conf")
+        .map(|c| parse_resolv_conf(&c))
+        .unwrap_or_default()
+}
+
 pub fn format_duration(secs: u64) -> String {
     if secs >= 86400 {
         format!("{}d {}h", secs / 86400, (secs % 86400) / 3600)
@@ -1177,5 +1409,27 @@ Inter-|   Receive | Transmit
         assert_eq!(map.get("wlan0"), Some(&(123456, 654321)));
         assert_eq!(format_duration(3665), "1h 1m");
         assert_eq!(format_duration(45), "45s");
+    }
+
+    #[test]
+    fn parses_ip_gateway_and_dns() {
+        let ip_out = "\
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+wlan0            UP             192.168.1.42/24 fe80::1/64
+";
+        let addrs = parse_ip_brief_addr(ip_out);
+        assert_eq!(addrs.len(), 1);
+        assert_eq!(addrs[0].iface, "wlan0");
+        assert_eq!(addrs[0].ipv4, vec!["192.168.1.42/24"]);
+        assert_eq!(addrs[0].ipv6, vec!["fe80::1/64"]);
+
+        let route = "Iface\tDestination\tGateway\nwl0\t00000000\t0101A8C0\n";
+        assert_eq!(
+            parse_proc_net_route_gateway(route),
+            Some("192.168.1.1".to_string())
+        );
+
+        let resolv = "# comment\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n";
+        assert_eq!(parse_resolv_conf(resolv), vec!["1.1.1.1", "8.8.8.8"]);
     }
 }
