@@ -426,28 +426,29 @@ fn render_three_way(
     c: impl FnOnce(&mut egui::Ui),
 ) {
     if ui.available_width() >= 860.0 {
+        let pad_x: i8 = if ui.available_width() >= 1100.0 { 22 } else { 14 };
         let rects = ui.columns(3, |cols| {
             Frame::new()
-                .inner_margin(Margin::symmetric(12, 2))
+                .inner_margin(Margin::symmetric(pad_x, 4))
                 .show(&mut cols[0], a);
             Frame::new()
-                .inner_margin(Margin::symmetric(12, 2))
+                .inner_margin(Margin::symmetric(pad_x, 4))
                 .show(&mut cols[1], b);
             Frame::new()
-                .inner_margin(Margin::symmetric(12, 2))
+                .inner_margin(Margin::symmetric(pad_x, 4))
                 .show(&mut cols[2], c);
             (cols[0].min_rect(), cols[1].min_rect(), cols[2].min_rect())
         });
         draw_column_dividers(ui, &[rects.0, rects.1, rects.2]);
     } else {
         a(ui);
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         theme::draw_hairline_h(ui);
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         b(ui);
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         theme::draw_hairline_h(ui);
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         c(ui);
     }
 }
@@ -460,21 +461,27 @@ fn render_two_way(
     if ui.available_width() >= 780.0 {
         let rects = ui.columns(2, |cols| {
             Frame::new()
-                .inner_margin(Margin::symmetric(12, 2))
+                .inner_margin(Margin::symmetric(20, 4))
                 .show(&mut cols[0], a);
             Frame::new()
-                .inner_margin(Margin::symmetric(12, 2))
+                .inner_margin(Margin::symmetric(20, 4))
                 .show(&mut cols[1], b);
             (cols[0].min_rect(), cols[1].min_rect())
         });
         draw_column_dividers(ui, &[rects.0, rects.1]);
     } else {
         a(ui);
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         theme::draw_hairline_h(ui);
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         b(ui);
     }
+}
+
+fn draw_accent_rule(ui: &mut egui::Ui, color: Color32) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 2.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, color);
 }
 
 fn render_overview(
@@ -485,12 +492,20 @@ fn render_overview(
 ) {
     let hero_sz = if ui.available_width() < 960.0 { 36.0 } else { 44.0 };
     egui::ScrollArea::vertical().show(ui, |ui| {
-        // 1. Editorial Hero Row (3 columns >=860px, stacked below)
+        // Unified 3-column instrument layout: each pillar owns its hero metric + live 60s chart
         render_three_way(
             ui,
             |ui| {
+                draw_accent_rule(ui, IRA_VIOLET_HI);
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("CPU").size(13.5).monospace().color(TEXT_DIM));
+                    ui.label(
+                        RichText::new("CPU")
+                            .size(13.5)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let temp_str = snapshot
                             .cpu_temp_celsius
@@ -530,10 +545,45 @@ fn render_overview(
                 });
                 ui.add_space(8.0);
                 theme::draw_core_vu_meter(ui, &snapshot.per_core_cpu);
+
+                ui.add_space(16.0);
+                let (avg, peak) = monitor.cpu_history.stats();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("60S").size(12.0).monospace().color(TEXT_DIM));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("PROM {avg:.0}%  PICO {peak:.0}%"))
+                                .size(12.0)
+                                .monospace()
+                                .color(IRA_VIOLET_HI),
+                        );
+                    });
+                });
+                theme::draw_metric_chart(
+                    ui,
+                    &ChartSpec {
+                        primary: &monitor.cpu_history,
+                        primary_color: IRA_VIOLET_HI,
+                        secondary: None,
+                        max_value: 100.0,
+                        y_labels: ["100%".into(), "50%".into(), "0%".into()],
+                        show_avg_line: true,
+                        hover_unit: "%",
+                        hover_scale: 1.0,
+                    },
+                );
             },
             |ui| {
+                draw_accent_rule(ui, IRA_RED);
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("GPU").size(13.5).monospace().color(TEXT_DIM));
+                    ui.label(
+                        RichText::new("GPU")
+                            .size(13.5)
+                            .monospace()
+                            .strong()
+                            .color(IRA_RED),
+                    );
                     if let Some(gpu) = &snapshot.gpu {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let mut meta = Vec::new();
@@ -608,11 +658,54 @@ fn render_overview(
                             .color(TEXT_DIM),
                     );
                 }
+
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("GPU + VRAM").size(12.0).monospace().color(TEXT_DIM));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let txt = if let Some(gpu) = &snapshot.gpu {
+                            format!(
+                                "VRAM {}  ·  {:.0}%",
+                                format_bytes(gpu.vram_used_bytes),
+                                gpu.usage_percent
+                            )
+                        } else {
+                            "N/A".to_string()
+                        };
+                        ui.label(RichText::new(txt).size(12.0).monospace().color(IRA_RED));
+                    });
+                });
+                let sec = snapshot
+                    .gpu
+                    .as_ref()
+                    .filter(|g| g.vram_total_bytes > 0)
+                    .map(|_| (&monitor.gpu_vram_history, IRA_LILAC));
+                theme::draw_metric_chart(
+                    ui,
+                    &ChartSpec {
+                        primary: &monitor.gpu_history,
+                        primary_color: IRA_RED,
+                        secondary: sec,
+                        max_value: 100.0,
+                        y_labels: ["100%".into(), "50%".into(), "0%".into()],
+                        show_avg_line: false,
+                        hover_unit: "%",
+                        hover_scale: 1.0,
+                    },
+                );
             },
             |ui| {
+                draw_accent_rule(ui, IRA_LILAC);
+                ui.add_space(10.0);
                 let mem_pct = snapshot.memory_percent();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("MEMORIA").size(13.5).monospace().color(TEXT_DIM));
+                    ui.label(
+                        RichText::new("MEMORIA")
+                            .size(13.5)
+                            .monospace()
+                            .strong()
+                            .color(IRA_LILAC),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!(
@@ -660,83 +753,12 @@ fn render_overview(
                     .monospace()
                     .color(TEXT_DIM),
                 );
-            },
-        );
 
-        ui.add_space(18.0);
-        theme::draw_hairline_h(ui);
-        ui.add_space(14.0);
-
-        // 2. Three Enriched Charts (responsive 3-way)
-        render_three_way(
-            ui,
-            |ui| {
-                let (avg, peak) = monitor.cpu_history.stats();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("CPU · 60S").size(13.0).monospace().color(TEXT_DIM));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("PROM {avg:.0}%  PICO {peak:.0}%"))
-                                .size(12.0)
-                                .monospace()
-                                .color(IRA_VIOLET_HI),
-                        );
-                    });
-                });
-                theme::draw_metric_chart(
-                    ui,
-                    &ChartSpec {
-                        primary: &monitor.cpu_history,
-                        primary_color: IRA_VIOLET_HI,
-                        secondary: None,
-                        max_value: 100.0,
-                        y_labels: ["100%".into(), "50%".into(), "0%".into()],
-                        show_avg_line: true,
-                        hover_unit: "%",
-                        hover_scale: 1.0,
-                    },
-                );
-            },
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("GPU + VRAM").size(13.0).monospace().color(TEXT_DIM));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let txt = if let Some(gpu) = &snapshot.gpu {
-                            format!(
-                                "VRAM {}  ·  {:.0}%",
-                                format_bytes(gpu.vram_used_bytes),
-                                gpu.usage_percent
-                            )
-                        } else {
-                            "N/A".to_string()
-                        };
-                        ui.label(RichText::new(txt).size(12.0).monospace().color(IRA_RED));
-                    });
-                });
-                let sec = snapshot
-                    .gpu
-                    .as_ref()
-                    .filter(|g| g.vram_total_bytes > 0)
-                    .map(|_| (&monitor.gpu_vram_history, IRA_LILAC));
-                theme::draw_metric_chart(
-                    ui,
-                    &ChartSpec {
-                        primary: &monitor.gpu_history,
-                        primary_color: IRA_RED,
-                        secondary: sec,
-                        max_value: 100.0,
-                        y_labels: ["100%".into(), "50%".into(), "0%".into()],
-                        show_avg_line: false,
-                        hover_unit: "%",
-                        hover_scale: 1.0,
-                    },
-                );
-            },
-            |ui| {
+                ui.add_space(16.0);
                 let total_gib = (snapshot.total_memory as f64 / (1024.0 * 1024.0 * 1024.0)) as f32;
                 let half_gib = total_gib * 0.5;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("RAM · GiB").size(13.0).monospace().color(TEXT_DIM));
+                    ui.label(RichText::new("RAM · GiB").size(12.0).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!(
@@ -2124,11 +2146,12 @@ fn draw_column_dividers(ui: &mut egui::Ui, rects: &[Rect]) {
     let top = rects.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
     let bottom = rects.iter().map(|r| r.bottom()).fold(f32::NEG_INFINITY, f32::max);
     let painter = ui.painter();
+    let div_col = Color32::from_rgb(42, 42, 56);
     for pair in rects.windows(2) {
         let x = (pair[0].right() + pair[1].left()) * 0.5;
         painter.line_segment(
             [Pos2::new(x, top + 2.0), Pos2::new(x, bottom - 2.0)],
-            Stroke::new(1.0_f32, HAIRLINE),
+            Stroke::new(1.0_f32, div_col),
         );
     }
 }
