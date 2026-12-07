@@ -1103,7 +1103,7 @@ fn collect_system_info(sys: &System) -> SystemInfo {
         board: read_trimmed("/sys/devices/virtual/dmi/id/board_name"),
         bios_version: read_trimmed("/sys/devices/virtual/dmi/id/bios_version"),
         cpu_brand,
-        physical_cores: System::physical_core_count().unwrap_or(0),
+        physical_cores: sys.physical_core_count().unwrap_or(0),
         logical_cores: sys.cpus().len(),
         gpus: read_gpu_list(),
         storage_models: read_storage_models(),
