@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 
 use crate::advisor::is_protected;
+use crate::devices::{DeviceAction, DevicesSnapshot};
 use crate::monitor::{
     BatteryInfo, ProcessEntry, SystemMonitor, SystemSnapshot, format_bytes, format_duration,
 };
@@ -20,6 +21,7 @@ pub enum ActiveTab {
     Processes,
     Storage,
     Network,
+    Devices,
     System,
 }
 
@@ -46,6 +48,7 @@ pub struct PendingKill {
 
 pub enum UiAction {
     Terminate { pids: Vec<u32>, force: bool },
+    Device(DeviceAction),
 }
 
 pub struct UiState {
@@ -145,6 +148,7 @@ pub fn render(
     state: &mut UiState,
     snapshot: &SystemSnapshot,
     monitor: &SystemMonitor,
+    devices: &DevicesSnapshot,
 ) -> Option<UiAction> {
     let mut action = None;
     handle_shortcuts(ctx, state);
@@ -185,6 +189,7 @@ pub fn render(
                 ActiveTab::Processes => render_processes(ui, state, snapshot),
                 ActiveTab::Storage => render_storage(ui, snapshot, monitor),
                 ActiveTab::Network => render_network(ui, snapshot, monitor),
+                ActiveTab::Devices => render_devices(ui, devices, &mut action),
                 ActiveTab::System => render_system_info(ctx, ui, state, snapshot, monitor),
             }
         });
@@ -225,6 +230,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState) {
         } else if i.key_pressed(egui::Key::Num4) {
             state.active_tab = ActiveTab::Network;
         } else if i.key_pressed(egui::Key::Num5) {
+            state.active_tab = ActiveTab::Devices;
+        } else if i.key_pressed(egui::Key::Num6) {
             state.active_tab = ActiveTab::System;
         } else if i.key_pressed(egui::Key::Space) {
             state.paused = !state.paused;
@@ -273,6 +280,8 @@ fn render_top_bar(
         );
         ui.add_space(12.0);
         tab_link(ui, &mut state.active_tab, ActiveTab::Network, "RED");
+        ui.add_space(12.0);
+        tab_link(ui, &mut state.active_tab, ActiveTab::Devices, "DISPOSITIVOS");
         ui.add_space(12.0);
         tab_link(ui, &mut state.active_tab, ActiveTab::System, "SISTEMA");
 
@@ -1223,6 +1232,422 @@ fn render_network(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
                 );
             }
         }
+    });
+}
+
+fn render_devices(
+    ui: &mut egui::Ui,
+    devices: &DevicesSnapshot,
+    action: &mut Option<UiAction>,
+) {
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("GESTIÓN DE DISPOSITIVOS")
+                    .size(16.0)
+                    .monospace()
+                    .strong()
+                    .color(TEXT),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        Button::new(
+                            RichText::new("ACTUALIZAR")
+                                .size(12.5)
+                                .monospace()
+                                .color(IRA_VIOLET_HI),
+                        )
+                        .fill(Color32::TRANSPARENT),
+                    )
+                    .clicked()
+                {
+                    *action = Some(UiAction::Device(DeviceAction::Refresh));
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+        theme::draw_hairline_h(ui);
+        ui.add_space(16.0);
+
+        let cols_resp = ui.columns(2, |cols| {
+            // LEFT: Bluetooth
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 2))
+                .show(&mut cols[0], |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("BLUETOOTH")
+                                .size(13.5)
+                                .monospace()
+                                .strong()
+                                .color(IRA_VIOLET_HI),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if devices.bt_available {
+                                let pwr_label = if devices.bt_powered {
+                                    "APAGAR"
+                                } else {
+                                    "ENCENDER"
+                                };
+                                let pwr_col = if devices.bt_powered {
+                                    IRA_RED
+                                } else {
+                                    IRA_VIOLET_HI
+                                };
+                                if ui
+                                    .add(
+                                        Button::new(
+                                            RichText::new(pwr_label)
+                                                .size(12.0)
+                                                .monospace()
+                                                .color(pwr_col),
+                                        )
+                                        .fill(Color32::TRANSPARENT),
+                                    )
+                                    .clicked()
+                                {
+                                    *action = Some(UiAction::Device(DeviceAction::BtSetPower(
+                                        !devices.bt_powered,
+                                    )));
+                                }
+                                ui.add_space(8.0);
+                                let scan_txt = if devices.bt_scanning {
+                                    "ESCANEANDO..."
+                                } else {
+                                    "ESCANEAR (8S)"
+                                };
+                                if devices.bt_powered
+                                    && ui
+                                        .add_enabled(
+                                            !devices.bt_scanning,
+                                            Button::new(
+                                                RichText::new(scan_txt)
+                                                    .size(12.0)
+                                                    .monospace()
+                                                    .color(IRA_LILAC),
+                                            )
+                                            .fill(Color32::TRANSPARENT),
+                                        )
+                                        .clicked()
+                                {
+                                    *action = Some(UiAction::Device(DeviceAction::BtScan));
+                                }
+                            }
+                        });
+                    });
+
+                    ui.add_space(10.0);
+
+                    if !devices.bt_available {
+                        ui.label(
+                            RichText::new("Adaptador Bluetooth no disponible o servicio detenido.")
+                                .size(13.0)
+                                .color(TEXT_DIM),
+                        );
+                    } else if !devices.bt_powered {
+                        ui.label(
+                            RichText::new("Bluetooth apagado. Pulsa ENCENDER para gestionar dispositivos.")
+                                .size(13.0)
+                                .color(TEXT_DIM),
+                        );
+                    } else if devices.bt_devices.is_empty() {
+                        ui.label(
+                            RichText::new("Sin dispositivos Bluetooth registrados. Pulsa ESCANEAR.")
+                                .size(13.0)
+                                .color(TEXT_DIM),
+                        );
+                    } else {
+                        for dev in &devices.bt_devices {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(&dev.name)
+                                                .size(14.0)
+                                                .strong()
+                                                .color(if dev.connected { TEXT } else { TEXT_DIM }),
+                                        );
+                                        if let Some(bat) = dev.battery_pct {
+                                            ui.label(
+                                                RichText::new(format!("BAT {bat}%"))
+                                                    .size(11.5)
+                                                    .monospace()
+                                                    .color(if bat <= 20 { IRA_RED } else { IRA_LILAC }),
+                                            );
+                                        }
+                                    });
+                                    let status = if dev.connected {
+                                        "Conectado"
+                                    } else if dev.paired {
+                                        "Emparejado"
+                                    } else {
+                                        "Disponible"
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}  ·  {}  ·  {}",
+                                            status, dev.icon_kind, dev.mac
+                                        ))
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(if dev.connected { IRA_VIOLET_HI } else { TEXT_DIM }),
+                                    );
+                                });
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if dev.paired
+                                            && ui
+                                                .add(
+                                                    Button::new(
+                                                        RichText::new("OLVIDAR")
+                                                            .size(11.5)
+                                                            .monospace()
+                                                            .color(TEXT_DIM),
+                                                    )
+                                                    .fill(Color32::TRANSPARENT),
+                                                )
+                                                .clicked()
+                                        {
+                                            *action = Some(UiAction::Device(
+                                                DeviceAction::BtRemove(dev.mac.clone()),
+                                            ));
+                                        }
+                                        ui.add_space(6.0);
+                                        if dev.connected {
+                                            if ui
+                                                .add(
+                                                    Button::new(
+                                                        RichText::new("DESCONECTAR")
+                                                            .size(12.0)
+                                                            .monospace()
+                                                            .color(IRA_RED),
+                                                    )
+                                                    .fill(Color32::TRANSPARENT),
+                                                )
+                                                .clicked()
+                                            {
+                                                *action = Some(UiAction::Device(
+                                                    DeviceAction::BtDisconnect(dev.mac.clone()),
+                                                ));
+                                            }
+                                        } else if dev.paired {
+                                            if ui
+                                                .add(
+                                                    Button::new(
+                                                        RichText::new("CONECTAR")
+                                                            .size(12.0)
+                                                            .monospace()
+                                                            .color(IRA_VIOLET_HI),
+                                                    )
+                                                    .fill(Color32::TRANSPARENT),
+                                                )
+                                                .clicked()
+                                            {
+                                                *action = Some(UiAction::Device(
+                                                    DeviceAction::BtConnect(dev.mac.clone()),
+                                                ));
+                                            }
+                                        } else if ui
+                                            .add(
+                                                Button::new(
+                                                    RichText::new("EMPAREJAR")
+                                                        .size(12.0)
+                                                        .monospace()
+                                                        .color(IRA_VIOLET_HI),
+                                                )
+                                                .fill(Color32::TRANSPARENT),
+                                            )
+                                            .clicked()
+                                        {
+                                            *action = Some(UiAction::Device(
+                                                DeviceAction::BtPairAndConnect(dev.mac.clone()),
+                                            ));
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(6.0);
+                            theme::draw_hairline_h(ui);
+                            ui.add_space(6.0);
+                        }
+                    }
+                });
+
+            // RIGHT: Wired USB peripherals + Removable USB drives
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 2))
+                .show(&mut cols[1], |ui| {
+                    ui.label(
+                        RichText::new("UNIDADES EXTERNAS (USB / CABLE)")
+                            .size(13.5)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                    );
+                    ui.add_space(8.0);
+
+                    if devices.removable_drives.is_empty() {
+                        ui.label(
+                            RichText::new("Sin pendrives ni discos externos conectados.")
+                                .size(13.0)
+                                .color(TEXT_DIM),
+                        );
+                    } else {
+                        for drive in &devices.removable_drives {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{}  ({})", drive.model, drive.size))
+                                            .size(14.0)
+                                            .strong()
+                                            .color(TEXT),
+                                    );
+                                    let sub = match &drive.mount_point {
+                                        Some(mp) => format!("/dev/{}  ·  {mp}", drive.device),
+                                        None => format!("/dev/{}  ·  Sin montar", drive.device),
+                                    };
+                                    ui.label(
+                                        RichText::new(sub)
+                                            .size(11.5)
+                                            .monospace()
+                                            .color(TEXT_DIM),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add(
+                                                Button::new(
+                                                    RichText::new("EXPULSAR")
+                                                        .size(12.0)
+                                                        .monospace()
+                                                        .color(IRA_RED),
+                                                )
+                                                .fill(Color32::TRANSPARENT),
+                                            )
+                                            .clicked()
+                                        {
+                                            *action = Some(UiAction::Device(
+                                                DeviceAction::EjectDrive {
+                                                    device: drive.device.clone(),
+                                                    parent_disk: drive.parent_disk.clone(),
+                                                },
+                                            ));
+                                        }
+                                        ui.add_space(6.0);
+                                        if let Some(mp) = &drive.mount_point {
+                                            if ui
+                                                .add(
+                                                    Button::new(
+                                                        RichText::new("ABRIR")
+                                                            .size(12.0)
+                                                            .monospace()
+                                                            .color(IRA_VIOLET_HI),
+                                                    )
+                                                    .fill(Color32::TRANSPARENT),
+                                                )
+                                                .clicked()
+                                            {
+                                                *action = Some(UiAction::Device(
+                                                    DeviceAction::OpenPath(mp.clone()),
+                                                ));
+                                            }
+                                        } else if ui
+                                            .add(
+                                                Button::new(
+                                                    RichText::new("MONTAR")
+                                                        .size(12.0)
+                                                        .monospace()
+                                                        .color(IRA_VIOLET_HI),
+                                                )
+                                                .fill(Color32::TRANSPARENT),
+                                            )
+                                            .clicked()
+                                        {
+                                            *action = Some(UiAction::Device(
+                                                DeviceAction::MountDrive(drive.device.clone()),
+                                            ));
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(6.0);
+                            theme::draw_hairline_h(ui);
+                            ui.add_space(6.0);
+                        }
+                    }
+
+                    ui.add_space(14.0);
+                    theme::draw_hairline_h(ui);
+                    ui.add_space(14.0);
+
+                    ui.label(
+                        RichText::new(format!(
+                            "PERIFÉRICOS POR CABLE ({})",
+                            devices.usb_devices.len()
+                        ))
+                        .size(13.5)
+                        .monospace()
+                        .strong()
+                        .color(IRA_VIOLET_HI),
+                    );
+                    ui.add_space(8.0);
+
+                    if devices.usb_devices.is_empty() {
+                        ui.label(
+                            RichText::new("Sin periféricos USB detectados.")
+                                .size(13.0)
+                                .color(TEXT_DIM),
+                        );
+                    } else {
+                        for usb in &devices.usb_devices {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(&usb.name)
+                                            .size(13.5)
+                                            .strong()
+                                            .color(TEXT),
+                                    );
+                                    let meta = if usb.manufacturer.is_empty() {
+                                        format!("Puerto {}", usb.port)
+                                    } else {
+                                        format!("{}  ·  Puerto {}", usb.manufacturer, usb.port)
+                                    };
+                                    ui.label(
+                                        RichText::new(meta)
+                                            .size(11.5)
+                                            .monospace()
+                                            .color(TEXT_DIM),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(&usb.speed_label)
+                                                .size(12.0)
+                                                .monospace()
+                                                .color(IRA_LILAC),
+                                        );
+                                    },
+                                );
+                            });
+                            ui.add_space(6.0);
+                            theme::draw_hairline_h(ui);
+                            ui.add_space(6.0);
+                        }
+                    }
+                });
+
+            (cols[0].min_rect(), cols[1].min_rect())
+        });
+        draw_column_dividers(ui, &[cols_resp.0, cols_resp.1]);
     });
 }
 

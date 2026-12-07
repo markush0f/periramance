@@ -1,4 +1,5 @@
 mod advisor;
+mod devices;
 mod monitor;
 mod theme;
 mod ui;
@@ -7,12 +8,14 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use devices::DeviceManager;
 use monitor::{SystemMonitor, SystemSnapshot};
 use ui::{UiAction, UiState};
 
 struct PeriramanceApp {
     logo: egui::TextureHandle,
     monitor: SystemMonitor,
+    devices: DeviceManager,
     snapshot: SystemSnapshot,
     ui_state: UiState,
     last_refresh: Instant,
@@ -22,11 +25,13 @@ impl PeriramanceApp {
     fn new(ctx: &egui::Context) -> Self {
         let logo = theme::load_logo_texture(ctx);
         let mut monitor = SystemMonitor::new();
+        let devices = DeviceManager::new();
         let snapshot = monitor.refresh();
 
         Self {
             logo,
             monitor,
+            devices,
             snapshot,
             ui_state: UiState::default(),
             last_refresh: Instant::now(),
@@ -46,12 +51,18 @@ impl eframe::App for PeriramanceApp {
             self.refresh_now();
         }
 
+        if let Some(fb) = self.devices.take_feedback() {
+            self.ui_state.status_banner = Some(fb);
+        }
+
+        let devices_snap = self.devices.snapshot();
         if let Some(action) = ui::render(
             ctx,
             &self.logo,
             &mut self.ui_state,
             &self.snapshot,
             &self.monitor,
+            &devices_snap,
         ) {
             match action {
                 UiAction::Terminate { pids, force } => {
@@ -64,6 +75,9 @@ impl eframe::App for PeriramanceApp {
                             self.ui_state.status_banner = Some((false, err));
                         }
                     }
+                }
+                UiAction::Device(dev_action) => {
+                    self.devices.dispatch(dev_action);
                 }
             }
         }
