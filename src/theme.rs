@@ -148,10 +148,11 @@ pub enum Icon {
 
 /// Crisp 1.5px-stroke geometric vector icons painted directly on GPU (zero external deps).
 pub fn draw_icon(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) {
+    let size = size * 1.32;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     let p = ui.painter();
-    let s = Stroke::new((size * 0.1).clamp(1.2, 1.8), color);
-    let r = rect.shrink(size * 0.12);
+    let s = Stroke::new((size * 0.095).clamp(1.4, 2.1), color);
+    let r = rect.shrink(size * 0.08);
     let c = r.center();
     let w = r.width();
     let h = r.height();

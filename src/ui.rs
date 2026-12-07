@@ -405,7 +405,7 @@ fn tab_link(
         let r = resp.rect;
         ui.painter().line_segment(
             [
-                Pos2::new(r.left() - 16.0, r.bottom() + 2.0),
+                Pos2::new(r.left() - 22.0, r.bottom() + 2.0),
                 Pos2::new(r.right() - 2.0, r.bottom() + 2.0),
             ],
             Stroke::new(2.0_f32, IRA_VIOLET),
