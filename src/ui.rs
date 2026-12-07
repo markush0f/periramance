@@ -153,11 +153,14 @@ pub fn render(
     let mut action = None;
     handle_shortcuts(ctx, state);
 
+    let win_w = ctx.screen_rect().width();
+    let pad_x: i8 = if win_w < 720.0 { 14 } else { 24 };
+
     egui::TopBottomPanel::top("instrument_bar")
         .frame(
             Frame::new()
                 .fill(BG)
-                .inner_margin(Margin::symmetric(24, 12)),
+                .inner_margin(Margin::symmetric(pad_x, 10)),
         )
         .show(ctx, |ui| {
             render_top_bar(
@@ -168,7 +171,7 @@ pub fn render(
                 snapshot.disks.len(),
                 snapshot.battery.as_ref(),
             );
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             theme::draw_hairline_h(ui);
         });
 
@@ -176,7 +179,7 @@ pub fn render(
         .frame(
             Frame::new()
                 .fill(BG)
-                .inner_margin(Margin::symmetric(24, 18)),
+                .inner_margin(Margin::symmetric(pad_x, 16)),
         )
         .show(ctx, |ui| {
             if let Some((ok, msg)) = state.status_banner.clone() {
@@ -250,84 +253,59 @@ fn render_top_bar(
     disk_count: usize,
     battery: Option<&BatteryInfo>,
 ) {
-    ui.horizontal(|ui| {
-        ui.image((logo.id(), Vec2::splat(48.0)));
+    let avail_w = ui.available_width();
+    let compact = avail_w < 1120.0;
+    let logo_size = if avail_w < 700.0 { 36.0 } else { 48.0 };
+    let storage_lbl = if avail_w < 1260.0 {
+        format!("DISCOS [{disk_count}]")
+    } else {
+        format!("ALMACENAMIENTO [{disk_count}]")
+    };
+
+    let render_controls = |ui: &mut egui::Ui, state: &mut UiState| {
+        let pause_label = if state.paused { "REANUDAR" } else { "PAUSAR" };
+        let pause_col = if state.paused { IRA_RED } else { TEXT_DIM };
+        if ui
+            .add(
+                Button::new(RichText::new(pause_label).size(13.0).monospace().color(pause_col))
+                    .fill(Color32::TRANSPARENT),
+            )
+            .clicked()
+        {
+            state.paused = !state.paused;
+        }
+
         ui.add_space(4.0);
-        ui.label(
-            RichText::new("PERIRAMANCE")
-                .size(16.0)
-                .monospace()
-                .strong()
-                .color(TEXT),
-        );
-
-        ui.add_space(24.0);
-
-        tab_link(ui, &mut state.active_tab, ActiveTab::Overview, "TELEMETRÍA");
-        ui.add_space(12.0);
-        tab_link(
-            ui,
-            &mut state.active_tab,
-            ActiveTab::Processes,
-            &format!("PROCESOS [{proc_count}]"),
-        );
-        ui.add_space(12.0);
-        tab_link(
-            ui,
-            &mut state.active_tab,
-            ActiveTab::Storage,
-            &format!("ALMACENAMIENTO [{disk_count}]"),
-        );
-        ui.add_space(12.0);
-        tab_link(ui, &mut state.active_tab, ActiveTab::Network, "RED");
-        ui.add_space(12.0);
-        tab_link(ui, &mut state.active_tab, ActiveTab::Devices, "DISPOSITIVOS");
-        ui.add_space(12.0);
-        tab_link(ui, &mut state.active_tab, ActiveTab::System, "SISTEMA");
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let pause_label = if state.paused { "REANUDAR" } else { "PAUSAR" };
-            let pause_col = if state.paused { IRA_RED } else { TEXT_DIM };
+        for &sec in &[5u64, 2, 1] {
+            let active = state.refresh_secs == sec;
+            let col = if active { IRA_VIOLET_HI } else { TEXT_DIM };
             if ui
                 .add(
-                    Button::new(RichText::new(pause_label).size(13.5).monospace().color(pause_col))
-                        .fill(Color32::TRANSPARENT),
+                    Button::new(
+                        RichText::new(format!("{sec}S"))
+                            .size(13.0)
+                            .monospace()
+                            .color(col),
+                    )
+                    .fill(Color32::TRANSPARENT),
                 )
                 .clicked()
             {
-                state.paused = !state.paused;
+                state.refresh_secs = sec;
             }
+        }
 
-            ui.add_space(6.0);
-            for &sec in &[5u64, 2, 1] {
-                let active = state.refresh_secs == sec;
-                let col = if active { IRA_VIOLET_HI } else { TEXT_DIM };
-                if ui
-                    .add(
-                        Button::new(
-                            RichText::new(format!("{sec}S"))
-                                .size(13.5)
-                                .monospace()
-                                .color(col),
-                        )
-                        .fill(Color32::TRANSPARENT),
-                    )
-                    .clicked()
-                {
-                    state.refresh_secs = sec;
-                }
-            }
-
-            if let Some(bat) = battery {
-                ui.add_space(12.0);
-                let bat_col = if bat.capacity_pct <= 20 {
-                    IRA_RED
-                } else if bat.status == "Cargando" {
-                    IRA_VIOLET_HI
-                } else {
-                    TEXT_DIM
-                };
-                let mut parts = vec![format!("BAT {}%", bat.capacity_pct)];
+        if let Some(bat) = battery {
+            ui.add_space(10.0);
+            let bat_col = if bat.capacity_pct <= 20 {
+                IRA_RED
+            } else if bat.status == "Cargando" {
+                IRA_VIOLET_HI
+            } else {
+                TEXT_DIM
+            };
+            let mut parts = vec![format!("BAT {}%", bat.capacity_pct)];
+            if avail_w >= 760.0 {
                 if let Some(w) = bat.power_watts
                     && w > 0.2
                 {
@@ -336,16 +314,63 @@ fn render_top_bar(
                 if let Some(mins) = bat.remaining_mins {
                     parts.push(format!("{}h {:02}m", mins / 60, mins % 60));
                 }
-                ui.label(
-                    RichText::new(parts.join(" · "))
-                        .size(12.5)
-                        .monospace()
-                        .color(bat_col),
-                )
-                .on_hover_text(format!("Estado: {}", bat.status));
             }
+            ui.label(
+                RichText::new(parts.join(" · "))
+                    .size(12.5)
+                    .monospace()
+                    .color(bat_col),
+            )
+            .on_hover_text(format!("Estado: {}", bat.status));
+        }
+    };
+
+    let render_tabs = |ui: &mut egui::Ui, state: &mut UiState| {
+        tab_link(ui, &mut state.active_tab, ActiveTab::Overview, "TELEMETRÍA");
+        ui.add_space(8.0);
+        tab_link(
+            ui,
+            &mut state.active_tab,
+            ActiveTab::Processes,
+            &format!("PROCESOS [{proc_count}]"),
+        );
+        ui.add_space(8.0);
+        tab_link(ui, &mut state.active_tab, ActiveTab::Storage, &storage_lbl);
+        ui.add_space(8.0);
+        tab_link(ui, &mut state.active_tab, ActiveTab::Network, "RED");
+        ui.add_space(8.0);
+        tab_link(ui, &mut state.active_tab, ActiveTab::Devices, "DISPOSITIVOS");
+        ui.add_space(8.0);
+        tab_link(ui, &mut state.active_tab, ActiveTab::System, "SISTEMA");
+    };
+
+    ui.horizontal(|ui| {
+        ui.image((logo.id(), Vec2::splat(logo_size)));
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("PERIRAMANCE")
+                .size(if avail_w < 700.0 { 14.5 } else { 16.0 })
+                .monospace()
+                .strong()
+                .color(TEXT),
+        );
+
+        if !compact {
+            ui.add_space(20.0);
+            render_tabs(ui, state);
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            render_controls(ui, state);
         });
     });
+
+    if compact {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            render_tabs(ui, state);
+        });
+    }
 }
 
 fn tab_link(ui: &mut egui::Ui, active_tab: &mut ActiveTab, target: ActiveTab, label: &str) {
@@ -394,17 +419,76 @@ fn render_banner(
     theme::draw_hairline_h(ui);
 }
 
+fn render_three_way(
+    ui: &mut egui::Ui,
+    a: impl FnOnce(&mut egui::Ui),
+    b: impl FnOnce(&mut egui::Ui),
+    c: impl FnOnce(&mut egui::Ui),
+) {
+    if ui.available_width() >= 860.0 {
+        let rects = ui.columns(3, |cols| {
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 2))
+                .show(&mut cols[0], a);
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 2))
+                .show(&mut cols[1], b);
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 2))
+                .show(&mut cols[2], c);
+            (cols[0].min_rect(), cols[1].min_rect(), cols[2].min_rect())
+        });
+        draw_column_dividers(ui, &[rects.0, rects.1, rects.2]);
+    } else {
+        a(ui);
+        ui.add_space(12.0);
+        theme::draw_hairline_h(ui);
+        ui.add_space(12.0);
+        b(ui);
+        ui.add_space(12.0);
+        theme::draw_hairline_h(ui);
+        ui.add_space(12.0);
+        c(ui);
+    }
+}
+
+fn render_two_way(
+    ui: &mut egui::Ui,
+    a: impl FnOnce(&mut egui::Ui),
+    b: impl FnOnce(&mut egui::Ui),
+) {
+    if ui.available_width() >= 780.0 {
+        let rects = ui.columns(2, |cols| {
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 2))
+                .show(&mut cols[0], a);
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 2))
+                .show(&mut cols[1], b);
+            (cols[0].min_rect(), cols[1].min_rect())
+        });
+        draw_column_dividers(ui, &[rects.0, rects.1]);
+    } else {
+        a(ui);
+        ui.add_space(14.0);
+        theme::draw_hairline_h(ui);
+        ui.add_space(14.0);
+        b(ui);
+    }
+}
+
 fn render_overview(
     ui: &mut egui::Ui,
     state: &mut UiState,
     snapshot: &SystemSnapshot,
     monitor: &SystemMonitor,
 ) {
+    let hero_sz = if ui.available_width() < 960.0 { 36.0 } else { 44.0 };
     egui::ScrollArea::vertical().show(ui, |ui| {
-        // 1. Editorial Hero Row (3 clearly separated columns: CPU | GPU | MEMORIA)
-        let hero_resp = ui.columns(3, |cols| {
-            // CPU
-            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[0], |ui| {
+        // 1. Editorial Hero Row (3 columns >=860px, stacked below)
+        render_three_way(
+            ui,
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("CPU").size(13.5).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -419,7 +503,7 @@ fn render_overview(
                             .unwrap_or(TEXT_DIM);
                         ui.label(
                             RichText::new(format!("{:.2} GHz  ·  {temp_str}", snapshot.cpu_freq_ghz))
-                                .size(13.0)
+                                .size(12.5)
                                 .monospace()
                                 .color(temp_col),
                         );
@@ -429,30 +513,25 @@ fn render_overview(
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("{:04.1}", snapshot.global_cpu))
-                            .size(44.0)
+                            .size(hero_sz)
                             .monospace()
                             .strong()
                             .color(TEXT),
                     );
-                    ui.label(RichText::new("%").size(18.0).monospace().color(IRA_VIOLET_HI));
+                    ui.label(RichText::new("%").size(17.0).monospace().color(IRA_VIOLET_HI));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM), |ui| {
                         ui.label(
-                            RichText::new(format!(
-                                "LOAD {:.2} {:.2}",
-                                snapshot.load_avg.0, snapshot.load_avg.1
-                            ))
-                            .size(12.5)
-                            .monospace()
-                            .color(TEXT_DIM),
+                            RichText::new(format!("LOAD {:.2}", snapshot.load_avg.0))
+                                .size(12.0)
+                                .monospace()
+                                .color(TEXT_DIM),
                         );
                     });
                 });
                 ui.add_space(8.0);
                 theme::draw_core_vu_meter(ui, &snapshot.per_core_cpu);
-            });
-
-            // GPU
-            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[1], |ui| {
+            },
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("GPU").size(13.5).monospace().color(TEXT_DIM));
                     if let Some(gpu) = &snapshot.gpu {
@@ -466,8 +545,8 @@ fn render_overview(
                             }
                             let hot = gpu.temp_celsius.is_some_and(|t| t >= 80.0);
                             ui.label(
-                                RichText::new(meta.join("  ·  "))
-                                    .size(13.0)
+                                RichText::new(meta.join(" · "))
+                                    .size(12.5)
                                     .monospace()
                                     .color(if hot { IRA_RED } else { TEXT_DIM }),
                             );
@@ -479,12 +558,12 @@ fn render_overview(
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!("{:04.1}", gpu.usage_percent))
-                                .size(44.0)
+                                .size(hero_sz)
                                 .monospace()
                                 .strong()
                                 .color(TEXT),
                         );
-                        ui.label(RichText::new("%").size(18.0).monospace().color(IRA_RED));
+                        ui.label(RichText::new("%").size(17.0).monospace().color(IRA_RED));
                     });
                     ui.add_space(8.0);
                     if gpu.vram_total_bytes > 0 {
@@ -496,7 +575,7 @@ fn render_overview(
                                 format_bytes(gpu.vram_used_bytes),
                                 format_bytes(gpu.vram_total_bytes)
                             ))
-                            .size(13.0)
+                            .size(12.5)
                             .monospace()
                             .color(TEXT_DIM),
                         );
@@ -505,26 +584,32 @@ fn render_overview(
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new("Memoria compartida")
-                                .size(13.0)
+                                .size(12.5)
                                 .monospace()
                                 .color(TEXT_DIM),
                         );
                     }
-                    ui.label(RichText::new(&gpu.name).size(12.5).monospace().color(TEXT_DIM));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&gpu.name)
+                                .size(12.0)
+                                .monospace()
+                                .color(TEXT_DIM),
+                        )
+                        .truncate(),
+                    );
                 } else {
-                    ui.label(RichText::new("N/A").size(44.0).monospace().color(TEXT_DIM));
+                    ui.label(RichText::new("N/A").size(hero_sz).monospace().color(TEXT_DIM));
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new("Sin telemetría GPU")
-                            .size(13.0)
+                            .size(12.5)
                             .monospace()
                             .color(TEXT_DIM),
                     );
                 }
-            });
-
-            // RAM
-            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[2], |ui| {
+            },
+            |ui| {
                 let mem_pct = snapshot.memory_percent();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("MEMORIA").size(13.5).monospace().color(TEXT_DIM));
@@ -534,7 +619,7 @@ fn render_overview(
                                 "DISP {}",
                                 format_bytes(snapshot.available_memory)
                             ))
-                            .size(13.0)
+                            .size(12.5)
                             .monospace()
                             .color(TEXT_DIM),
                         );
@@ -544,12 +629,12 @@ fn render_overview(
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("{:04.1}", mem_pct))
-                            .size(44.0)
+                            .size(hero_sz)
                             .monospace()
                             .strong()
                             .color(TEXT),
                     );
-                    ui.label(RichText::new("%").size(18.0).monospace().color(IRA_LILAC));
+                    ui.label(RichText::new("%").size(17.0).monospace().color(IRA_LILAC));
                 });
                 ui.add_space(8.0);
                 theme::draw_thin_bar(ui, mem_pct, ui.available_width(), IRA_LILAC);
@@ -560,7 +645,7 @@ fn render_overview(
                         format_bytes(snapshot.used_memory),
                         format_bytes(snapshot.total_memory)
                     ))
-                    .size(13.0)
+                    .size(12.5)
                     .monospace()
                     .color(TEXT_DIM),
                 );
@@ -571,24 +656,21 @@ fn render_overview(
                         format_bytes(snapshot.total_swap),
                         snapshot.swap_percent()
                     ))
-                    .size(12.5)
+                    .size(12.0)
                     .monospace()
                     .color(TEXT_DIM),
                 );
-            });
-
-            (cols[0].min_rect(), cols[1].min_rect(), cols[2].min_rect())
-        });
-        draw_column_dividers(ui, &[hero_resp.0, hero_resp.1, hero_resp.2]);
+            },
+        );
 
         ui.add_space(18.0);
         theme::draw_hairline_h(ui);
         ui.add_space(14.0);
 
-        // 2. Three Enriched Charts (separated with matching vertical hairlines)
-        let charts_resp = ui.columns(3, |cols| {
-            // CPU Chart
-            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[0], |ui| {
+        // 2. Three Enriched Charts (responsive 3-way)
+        render_three_way(
+            ui,
+            |ui| {
                 let (avg, peak) = monitor.cpu_history.stats();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("CPU · 60S").size(13.0).monospace().color(TEXT_DIM));
@@ -614,10 +696,8 @@ fn render_overview(
                         hover_scale: 1.0,
                     },
                 );
-            });
-
-            // GPU Chart (GPU % + VRAM % secondary trace)
-            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[1], |ui| {
+            },
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("GPU + VRAM").size(13.0).monospace().color(TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -651,10 +731,8 @@ fn render_overview(
                         hover_scale: 1.0,
                     },
                 );
-            });
-
-            // RAM Chart with REAL GiB Y-axis
-            Frame::new().inner_margin(Margin::symmetric(14, 2)).show(&mut cols[2], |ui| {
+            },
+            |ui| {
                 let total_gib = (snapshot.total_memory as f64 / (1024.0 * 1024.0 * 1024.0)) as f32;
                 let half_gib = total_gib * 0.5;
                 ui.horizontal(|ui| {
@@ -688,11 +766,8 @@ fn render_overview(
                         hover_scale: total_gib / 100.0,
                     },
                 );
-            });
-
-            (cols[0].min_rect(), cols[1].min_rect(), cols[2].min_rect())
-        });
-        draw_column_dividers(ui, &[charts_resp.0, charts_resp.1, charts_resp.2]);
+            },
+        );
 
         ui.add_space(18.0);
         theme::draw_hairline_h(ui);
@@ -756,9 +831,10 @@ fn render_storage(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
             0.0
         };
 
-        // 1. Storage Hero Row (Capacity, Live I/O MB/s, Drive Temp)
-        ui.columns(3, |cols| {
-            cols[0].vertical(|ui| {
+        // 1. Storage Hero Row (responsive 3-way)
+        render_three_way(
+            ui,
+            |ui| {
                 ui.label(
                     RichText::new("CAPACIDAD TOTAL")
                         .size(13.5)
@@ -769,20 +845,25 @@ fn render_storage(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("{:04.1}", total_pct))
-                            .size(44.0)
+                            .size(40.0)
                             .monospace()
                             .strong()
                             .color(TEXT),
                     );
                     ui.label(
                         RichText::new("%")
-                            .size(18.0)
+                            .size(17.0)
                             .monospace()
                             .color(theme::metric_color(total_pct)),
                     );
                 });
                 ui.add_space(6.0);
-                theme::draw_thin_bar(ui, total_pct, ui.available_width(), theme::metric_color(total_pct));
+                theme::draw_thin_bar(
+                    ui,
+                    total_pct,
+                    ui.available_width(),
+                    theme::metric_color(total_pct),
+                );
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(format!(
@@ -790,13 +871,12 @@ fn render_storage(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
                         format_bytes(total_used),
                         format_bytes(total_free)
                     ))
-                    .size(13.0)
+                    .size(12.5)
                     .monospace()
                     .color(TEXT_DIM),
                 );
-            });
-
-            cols[1].vertical(|ui| {
+            },
+            |ui| {
                 ui.label(
                     RichText::new("ACTIVIDAD DE DISCO")
                         .size(13.5)
@@ -806,35 +886,34 @@ fn render_storage(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
                 ui.add_space(4.0);
                 let read_mb = snapshot.disk_read_bps / (1024.0 * 1024.0);
                 let write_mb = snapshot.disk_write_bps / (1024.0 * 1024.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!("{read_mb:.1}"))
-                            .size(36.0)
+                            .size(32.0)
                             .monospace()
                             .strong()
                             .color(IRA_VIOLET_HI),
                     );
-                    ui.label(RichText::new("MB/s ↓").size(14.0).monospace().color(TEXT_DIM));
-                    ui.add_space(12.0);
+                    ui.label(RichText::new("MB/s ↓").size(13.0).monospace().color(TEXT_DIM));
+                    ui.add_space(10.0);
                     ui.label(
                         RichText::new(format!("{write_mb:.1}"))
-                            .size(36.0)
+                            .size(32.0)
                             .monospace()
                             .strong()
                             .color(IRA_RED),
                     );
-                    ui.label(RichText::new("MB/s ↑").size(14.0).monospace().color(TEXT_DIM));
+                    ui.label(RichText::new("MB/s ↑").size(13.0).monospace().color(TEXT_DIM));
                 });
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("Lectura (violeta)  ·  Escritura (rojo)")
-                        .size(12.5)
+                        .size(12.0)
                         .monospace()
                         .color(TEXT_DIM),
                 );
-            });
-
-            cols[2].vertical(|ui| {
+            },
+            |ui| {
                 ui.label(
                     RichText::new("TEMPERATURA DISCO")
                         .size(13.5)
@@ -846,25 +925,25 @@ fn render_storage(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!("{temp:.0}"))
-                                .size(44.0)
+                                .size(40.0)
                                 .monospace()
                                 .strong()
                                 .color(if temp >= 65.0 { IRA_RED } else { TEXT }),
                         );
-                        ui.label(RichText::new("°C").size(18.0).monospace().color(IRA_LILAC));
+                        ui.label(RichText::new("°C").size(17.0).monospace().color(IRA_LILAC));
                     });
                 } else {
-                    ui.label(RichText::new("—").size(44.0).monospace().color(TEXT_DIM));
+                    ui.label(RichText::new("—").size(40.0).monospace().color(TEXT_DIM));
                 }
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(format!("{} volúmenes montados", snapshot.disks.len()))
-                        .size(13.0)
+                        .size(12.5)
                         .monospace()
                         .color(TEXT_DIM),
                 );
-            });
-        });
+            },
+        );
 
         ui.add_space(18.0);
         theme::draw_hairline_h(ui);
@@ -1041,79 +1120,69 @@ fn render_network(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
         let rx_mb = snapshot.net_rx_bps / (1024.0 * 1024.0);
         let tx_mb = snapshot.net_tx_bps / (1024.0 * 1024.0);
 
-        let hero_resp = ui.columns(3, |cols| {
-            Frame::new()
-                .inner_margin(Margin::symmetric(14, 2))
-                .show(&mut cols[0], |ui| {
-                    ui.label(RichText::new("DESCARGA").size(13.5).monospace().color(TEXT_DIM));
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("{rx_mb:.2}"))
-                                .size(44.0)
-                                .monospace()
-                                .strong()
-                                .color(TEXT),
-                        );
-                        ui.label(RichText::new("MB/s ↓").size(16.0).monospace().color(IRA_VIOLET_HI));
-                    });
-                    ui.add_space(6.0);
+        render_three_way(
+            ui,
+            |ui| {
+                ui.label(RichText::new("DESCARGA").size(13.5).monospace().color(TEXT_DIM));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!("SESIÓN {}", format_bytes(snapshot.session_rx_bytes)))
-                            .size(13.0)
-                            .monospace()
-                            .color(TEXT_DIM),
-                    );
-                });
-
-            Frame::new()
-                .inner_margin(Margin::symmetric(14, 2))
-                .show(&mut cols[1], |ui| {
-                    ui.label(RichText::new("SUBIDA").size(13.5).monospace().color(TEXT_DIM));
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("{tx_mb:.2}"))
-                                .size(44.0)
-                                .monospace()
-                                .strong()
-                                .color(TEXT),
-                        );
-                        ui.label(RichText::new("MB/s ↑").size(16.0).monospace().color(IRA_RED));
-                    });
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(format!("SESIÓN {}", format_bytes(snapshot.session_tx_bytes)))
-                            .size(13.0)
-                            .monospace()
-                            .color(TEXT_DIM),
-                    );
-                });
-
-            Frame::new()
-                .inner_margin(Margin::symmetric(14, 2))
-                .show(&mut cols[2], |ui| {
-                    ui.label(RichText::new("INTERFACES").size(13.5).monospace().color(TEXT_DIM));
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(snapshot.net_interfaces.len().to_string())
-                            .size(44.0)
+                        RichText::new(format!("{rx_mb:.2}"))
+                            .size(40.0)
                             .monospace()
                             .strong()
                             .color(TEXT),
                     );
-                    ui.add_space(6.0);
-                    let primary = snapshot
-                        .net_interfaces
-                        .first()
-                        .map(|i| i.name.as_str())
-                        .unwrap_or("Sin interfaces");
-                    ui.label(RichText::new(primary).size(13.0).monospace().color(IRA_LILAC));
+                    ui.label(RichText::new("MB/s ↓").size(15.0).monospace().color(IRA_VIOLET_HI));
                 });
-
-            (cols[0].min_rect(), cols[1].min_rect(), cols[2].min_rect())
-        });
-        draw_column_dividers(ui, &[hero_resp.0, hero_resp.1, hero_resp.2]);
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("SESIÓN {}", format_bytes(snapshot.session_rx_bytes)))
+                        .size(12.5)
+                        .monospace()
+                        .color(TEXT_DIM),
+                );
+            },
+            |ui| {
+                ui.label(RichText::new("SUBIDA").size(13.5).monospace().color(TEXT_DIM));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{tx_mb:.2}"))
+                            .size(40.0)
+                            .monospace()
+                            .strong()
+                            .color(TEXT),
+                    );
+                    ui.label(RichText::new("MB/s ↑").size(15.0).monospace().color(IRA_RED));
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("SESIÓN {}", format_bytes(snapshot.session_tx_bytes)))
+                        .size(12.5)
+                        .monospace()
+                        .color(TEXT_DIM),
+                );
+            },
+            |ui| {
+                ui.label(RichText::new("INTERFACES").size(13.5).monospace().color(TEXT_DIM));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(snapshot.net_interfaces.len().to_string())
+                        .size(40.0)
+                        .monospace()
+                        .strong()
+                        .color(TEXT),
+                );
+                ui.add_space(6.0);
+                let primary = snapshot
+                    .net_interfaces
+                    .first()
+                    .map(|i| i.name.as_str())
+                    .unwrap_or("Sin interfaces");
+                ui.label(RichText::new(primary).size(12.5).monospace().color(IRA_LILAC));
+            },
+        );
 
         ui.add_space(18.0);
         theme::draw_hairline_h(ui);
@@ -1173,6 +1242,7 @@ fn render_network(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
             );
         } else {
             let row_w = ui.available_width();
+            let show_totals = row_w >= 680.0;
             for iface in &snapshot.net_interfaces {
                 let (rect, resp) =
                     ui.allocate_exact_size(Vec2::new(row_w, 36.0), egui::Sense::hover());
@@ -1181,17 +1251,24 @@ fn render_network(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
                 }
                 let left = Layout::left_to_right(Align::Center);
                 let right = Layout::right_to_left(Align::Center);
+                let right_block = if show_totals { 450.0 } else { 230.0 };
+                let name_w = (row_w - right_block - 12.0).max(90.0);
 
-                cell(ui, rect, (0.0, 180.0), left, |ui| {
-                    ui.label(
-                        RichText::new(&iface.name)
-                            .size(14.0)
-                            .monospace()
-                            .strong()
-                            .color(TEXT),
+                cell(ui, rect, (0.0, name_w), left, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&iface.name)
+                                .size(14.0)
+                                .monospace()
+                                .strong()
+                                .color(TEXT),
+                        )
+                        .truncate(),
                     );
                 });
-                cell(ui, rect, (row_w - 460.0, 110.0), right, |ui| {
+                let rx_x = if show_totals { row_w - 450.0 } else { row_w - 230.0 };
+                let tx_x = if show_totals { row_w - 335.0 } else { row_w - 115.0 };
+                cell(ui, rect, (rx_x, 110.0), right, |ui| {
                     ui.label(
                         RichText::new(format!("↓ {:.2} MB/s", iface.rx_bps / (1024.0 * 1024.0)))
                             .size(13.0)
@@ -1199,7 +1276,7 @@ fn render_network(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
                             .color(IRA_VIOLET_HI),
                     );
                 });
-                cell(ui, rect, (row_w - 340.0, 110.0), right, |ui| {
+                cell(ui, rect, (tx_x, 110.0), right, |ui| {
                     ui.label(
                         RichText::new(format!("↑ {:.2} MB/s", iface.tx_bps / (1024.0 * 1024.0)))
                             .size(13.0)
@@ -1207,22 +1284,24 @@ fn render_network(ui: &mut egui::Ui, snapshot: &SystemSnapshot, monitor: &System
                             .color(IRA_RED),
                     );
                 });
-                cell(ui, rect, (row_w - 220.0, 105.0), right, |ui| {
-                    ui.label(
-                        RichText::new(format!("Σ↓ {}", format_bytes(iface.rx_bytes)))
-                            .size(12.5)
-                            .monospace()
-                            .color(TEXT_DIM),
-                    );
-                });
-                cell(ui, rect, (row_w - 105.0, 105.0), right, |ui| {
-                    ui.label(
-                        RichText::new(format!("Σ↑ {}", format_bytes(iface.tx_bytes)))
-                            .size(12.5)
-                            .monospace()
-                            .color(TEXT_DIM),
-                    );
-                });
+                if show_totals {
+                    cell(ui, rect, (row_w - 220.0, 105.0), right, |ui| {
+                        ui.label(
+                            RichText::new(format!("Σ↓ {}", format_bytes(iface.rx_bytes)))
+                                .size(12.5)
+                                .monospace()
+                                .color(TEXT_DIM),
+                        );
+                    });
+                    cell(ui, rect, (row_w - 105.0, 105.0), right, |ui| {
+                        ui.label(
+                            RichText::new(format!("Σ↑ {}", format_bytes(iface.tx_bytes)))
+                                .size(12.5)
+                                .monospace()
+                                .color(TEXT_DIM),
+                        );
+                    });
+                }
                 ui.painter().line_segment(
                     [
                         Pos2::new(rect.left(), rect.bottom()),
@@ -1271,19 +1350,17 @@ fn render_devices(
         theme::draw_hairline_h(ui);
         ui.add_space(16.0);
 
-        let cols_resp = ui.columns(2, |cols| {
-            // LEFT: Bluetooth
-            Frame::new()
-                .inner_margin(Margin::symmetric(12, 2))
-                .show(&mut cols[0], |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("BLUETOOTH")
-                                .size(13.5)
-                                .monospace()
-                                .strong()
-                                .color(IRA_VIOLET_HI),
-                        );
+        render_two_way(
+            ui,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("BLUETOOTH")
+                            .size(13.5)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                    );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if devices.bt_available {
                                 let pwr_label = if devices.bt_powered {
@@ -1475,19 +1552,15 @@ fn render_devices(
                             ui.add_space(6.0);
                         }
                     }
-                });
-
-            // RIGHT: Wired USB peripherals + Removable USB drives
-            Frame::new()
-                .inner_margin(Margin::symmetric(12, 2))
-                .show(&mut cols[1], |ui| {
-                    ui.label(
-                        RichText::new("UNIDADES EXTERNAS (USB / CABLE)")
-                            .size(13.5)
-                            .monospace()
-                            .strong()
-                            .color(IRA_VIOLET_HI),
-                    );
+            },
+            |ui| {
+                ui.label(
+                    RichText::new("UNIDADES EXTERNAS (USB / CABLE)")
+                        .size(13.5)
+                        .monospace()
+                        .strong()
+                        .color(IRA_VIOLET_HI),
+                );
                     ui.add_space(8.0);
 
                     if devices.removable_drives.is_empty() {
@@ -1643,11 +1716,8 @@ fn render_devices(
                             ui.add_space(6.0);
                         }
                     }
-                });
-
-            (cols[0].min_rect(), cols[1].min_rect())
-        });
-        draw_column_dividers(ui, &[cols_resp.0, cols_resp.1]);
+            },
+        );
     });
 }
 
@@ -1735,18 +1805,16 @@ fn render_system_info(
         theme::draw_hairline_h(ui);
         ui.add_space(16.0);
 
-        let cols_resp = ui.columns(2, |cols| {
-            // LEFT: OS + Hardware
-            Frame::new()
-                .inner_margin(Margin::symmetric(12, 2))
-                .show(&mut cols[0], |ui| {
-                    ui.label(
-                        RichText::new("SISTEMA OPERATIVO")
-                            .size(13.0)
-                            .monospace()
-                            .strong()
-                            .color(IRA_VIOLET_HI),
-                    );
+        render_two_way(
+            ui,
+            |ui| {
+                ui.label(
+                    RichText::new("SISTEMA OPERATIVO")
+                        .size(13.0)
+                        .monospace()
+                        .strong()
+                        .color(IRA_VIOLET_HI),
+                );
                     ui.add_space(8.0);
                     info_row(ui, "DISTRIBUCIÓN", &info.os_name);
                     info_row(ui, "KERNEL", &info.kernel);
@@ -1811,20 +1879,16 @@ fn render_system_info(
                     for (dev, model) in &info.storage_models {
                         info_row(ui, &format!("DISCO {dev}"), model);
                     }
-                });
-
-            // RIGHT: Network & IP + I/O Devices
-            Frame::new()
-                .inner_margin(Margin::symmetric(12, 2))
-                .show(&mut cols[1], |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("RED E IP")
-                                .size(13.0)
-                                .monospace()
-                                .strong()
-                                .color(IRA_VIOLET_HI),
-                        );
+            },
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("RED E IP")
+                            .size(13.0)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                    );
                         if let Some(ip) = &primary_ip {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui
@@ -1947,45 +2011,40 @@ fn render_system_info(
                             );
                         }
                     }
-                });
-
-            (cols[0].min_rect(), cols[1].min_rect())
-        });
-        draw_column_dividers(ui, &[cols_resp.0, cols_resp.1]);
+            },
+        );
     });
 }
 
 fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSnapshot) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        let search_w = (ui.available_width() * 0.35).clamp(160.0, 260.0);
         let search_resp = ui.add(
             egui::TextEdit::singleline(&mut state.search_query)
-                .desired_width(260.0)
+                .desired_width(search_w)
                 .hint_text("Filtrar nombre, ruta o PID (/)..."),
         );
         if state.focus_search {
             search_resp.request_focus();
             state.focus_search = false;
         }
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         ui.checkbox(&mut state.only_my_processes, "Solo míos");
         ui.checkbox(&mut state.group_processes, "Agrupar");
-        if state.sort.is_some() {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        Button::new(
-                            RichText::new("RESTABLECER ORDEN")
-                                .size(12.0)
-                                .monospace()
-                                .color(TEXT_DIM),
-                        )
-                        .fill(Color32::TRANSPARENT),
+        if state.sort.is_some()
+            && ui
+                .add(
+                    Button::new(
+                        RichText::new("RESTABLECER ORDEN")
+                            .size(12.0)
+                            .monospace()
+                            .color(TEXT_DIM),
                     )
-                    .clicked()
-                {
-                    state.sort = None;
-                }
-            });
+                    .fill(Color32::TRANSPARENT),
+                )
+                .clicked()
+        {
+            state.sort = None;
         }
     });
 
@@ -2119,42 +2178,78 @@ fn sort_rows(rows: &mut [&ProcessEntry], sort: Option<(SortColumn, bool)>) {
 }
 
 struct TableCols {
-    pid: (f32, f32),
+    pid: Option<(f32, f32)>,
     name: (f32, f32),
     cpu: (f32, f32),
-    gpu: (f32, f32),
+    gpu: Option<(f32, f32)>,
     ram: (f32, f32),
-    status: (f32, f32),
+    status: Option<(f32, f32)>,
     action: (f32, f32),
 }
 
 fn compute_cols(total_w: f32) -> TableCols {
-    let pid_w = 80.0;
-    let cpu_w = 80.0;
-    let gpu_w = 104.0;
-    let ram_w = 106.0;
-    let status_w = 84.0;
-    let action_w = 92.0;
-    let gap = 10.0;
-    let fixed = pid_w + cpu_w + gpu_w + ram_w + status_w + action_w + gap * 6.0;
-    let name_w = (total_w - fixed).max(120.0);
+    let show_pid = total_w >= 540.0;
+    let show_gpu = total_w >= 660.0;
+    let show_status = total_w >= 780.0;
 
-    let x0 = 0.0;
-    let x1 = x0 + pid_w + gap;
-    let x2 = x1 + name_w + gap;
-    let x3 = x2 + cpu_w + gap;
-    let x4 = x3 + gpu_w + gap;
-    let x5 = x4 + ram_w + gap;
-    let x6 = x5 + status_w + gap;
+    let pid_w = if show_pid { 76.0 } else { 0.0 };
+    let cpu_w = 76.0;
+    let gpu_w = if show_gpu { 100.0 } else { 0.0 };
+    let ram_w = 102.0;
+    let status_w = if show_status { 80.0 } else { 0.0 };
+    let action_w = 90.0;
+    let gap = 10.0;
+
+    let mut fixed = cpu_w + ram_w + action_w + gap * 3.0;
+    if show_pid {
+        fixed += pid_w + gap;
+    }
+    if show_gpu {
+        fixed += gpu_w + gap;
+    }
+    if show_status {
+        fixed += status_w + gap;
+    }
+    let name_w = (total_w - fixed).max(100.0);
+
+    let mut x = 0.0;
+    let pid = if show_pid {
+        let c = (x, pid_w);
+        x += pid_w + gap;
+        Some(c)
+    } else {
+        None
+    };
+    let name = (x, name_w);
+    x += name_w + gap;
+    let cpu = (x, cpu_w);
+    x += cpu_w + gap;
+    let gpu = if show_gpu {
+        let c = (x, gpu_w);
+        x += gpu_w + gap;
+        Some(c)
+    } else {
+        None
+    };
+    let ram = (x, ram_w);
+    x += ram_w + gap;
+    let status = if show_status {
+        let c = (x, status_w);
+        x += status_w + gap;
+        Some(c)
+    } else {
+        None
+    };
+    let action = (x, action_w);
 
     TableCols {
-        pid: (x0, pid_w),
-        name: (x1, name_w),
-        cpu: (x2, cpu_w),
-        gpu: (x3, gpu_w),
-        ram: (x4, ram_w),
-        status: (x5, status_w),
-        action: (x6, action_w),
+        pid,
+        name,
+        cpu,
+        gpu,
+        ram,
+        status,
+        action,
     }
 }
 
@@ -2207,24 +2302,30 @@ fn render_process_header_row(ui: &mut egui::Ui, row_w: f32, state: &mut UiState)
     let left = Layout::left_to_right(Align::Center);
     let right = Layout::right_to_left(Align::Center);
 
-    cell(ui, rect, cols.pid, left, |ui| {
-        header_sort_button(ui, state, SortColumn::Pid, "PID");
-    });
+    if let Some(c) = cols.pid {
+        cell(ui, rect, c, left, |ui| {
+            header_sort_button(ui, state, SortColumn::Pid, "PID");
+        });
+    }
     cell(ui, rect, cols.name, left, |ui| {
         header_sort_button(ui, state, SortColumn::Name, "PROCESO");
     });
     cell(ui, rect, cols.cpu, right, |ui| {
         header_sort_button(ui, state, SortColumn::Cpu, "CPU");
     });
-    cell(ui, rect, cols.gpu, right, |ui| {
-        header_sort_button(ui, state, SortColumn::Gpu, "GPU");
-    });
+    if let Some(c) = cols.gpu {
+        cell(ui, rect, c, right, |ui| {
+            header_sort_button(ui, state, SortColumn::Gpu, "GPU");
+        });
+    }
     cell(ui, rect, cols.ram, right, |ui| {
         header_sort_button(ui, state, SortColumn::Memory, "RAM");
     });
-    cell(ui, rect, cols.status, right, |ui| {
-        header_sort_button(ui, state, SortColumn::Status, "ESTADO");
-    });
+    if let Some(c) = cols.status {
+        cell(ui, rect, c, right, |ui| {
+            header_sort_button(ui, state, SortColumn::Status, "ESTADO");
+        });
+    }
     theme::draw_hairline_h(ui);
 }
 
@@ -2261,28 +2362,30 @@ fn render_group_rows(
     let right = Layout::right_to_left(Align::Center);
     let count = group.members.len();
 
-    cell(ui, rect, cols.pid, left, |ui| {
-        let arrow = if is_open { "▾" } else { "▸" };
-        if ui
-            .add(
-                Button::new(
-                    RichText::new(format!("{arrow} {count}x"))
-                        .size(13.0)
-                        .monospace()
-                        .strong()
-                        .color(IRA_VIOLET_HI),
+    if let Some(c) = cols.pid {
+        cell(ui, rect, c, left, |ui| {
+            let arrow = if is_open { "▾" } else { "▸" };
+            if ui
+                .add(
+                    Button::new(
+                        RichText::new(format!("{arrow} {count}x"))
+                            .size(13.0)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                    )
+                    .fill(Color32::TRANSPARENT),
                 )
-                .fill(Color32::TRANSPARENT),
-            )
-            .clicked()
-        {
-            if is_open {
-                expanded.remove(&group.key);
-            } else {
-                expanded.insert(group.key.clone());
+                .clicked()
+            {
+                if is_open {
+                    expanded.remove(&group.key);
+                } else {
+                    expanded.insert(group.key.clone());
+                }
             }
-        }
-    });
+        });
+    }
 
     cell(ui, rect, cols.name, Layout::top_down(Align::LEFT), |ui| {
         ui.add_space(4.0);
@@ -2324,10 +2427,12 @@ fn render_group_rows(
         );
     });
 
-    let (gpu_txt, gpu_col) = format_gpu_cell(group.total_gpu_pct, group.total_gpu_vram);
-    cell(ui, rect, cols.gpu, right, |ui| {
-        ui.label(RichText::new(gpu_txt).size(13.0).monospace().color(gpu_col));
-    });
+    if let Some(c) = cols.gpu {
+        let (gpu_txt, gpu_col) = format_gpu_cell(group.total_gpu_pct, group.total_gpu_vram);
+        cell(ui, rect, c, right, |ui| {
+            ui.label(RichText::new(gpu_txt).size(13.0).monospace().color(gpu_col));
+        });
+    }
 
     cell(ui, rect, cols.ram, right, |ui| {
         ui.label(
@@ -2339,9 +2444,11 @@ fn render_group_rows(
         );
     });
 
-    cell(ui, rect, cols.status, right, |ui| {
-        ui.label(RichText::new("Grupo").size(13.0).color(TEXT_DIM));
-    });
+    if let Some(c) = cols.status {
+        cell(ui, rect, c, right, |ui| {
+            ui.label(RichText::new("Grupo").size(13.0).color(TEXT_DIM));
+        });
+    }
 
     cell(ui, rect, cols.action, right, |ui| {
         let (label, col) = if group.any_protected {
@@ -2411,17 +2518,19 @@ fn render_single_row(
     let left = Layout::left_to_right(Align::Center);
     let right = Layout::right_to_left(Align::Center);
 
-    cell(ui, rect, cols.pid, left, |ui| {
-        if indented {
-            ui.add_space(12.0);
-        }
-        ui.label(
-            RichText::new(proc.pid.to_string())
-                .size(13.0)
-                .monospace()
-                .color(TEXT_DIM),
-        );
-    });
+    if let Some(c) = cols.pid {
+        cell(ui, rect, c, left, |ui| {
+            if indented {
+                ui.add_space(12.0);
+            }
+            ui.label(
+                RichText::new(proc.pid.to_string())
+                    .size(13.0)
+                    .monospace()
+                    .color(TEXT_DIM),
+            );
+        });
+    }
 
     if indented {
         cell(ui, rect, cols.name, left, |ui| {
@@ -2476,10 +2585,12 @@ fn render_single_row(
         );
     });
 
-    let (gpu_txt, gpu_col) = format_gpu_cell(proc.gpu_percent, proc.gpu_vram_bytes);
-    cell(ui, rect, cols.gpu, right, |ui| {
-        ui.label(RichText::new(gpu_txt).size(13.0).monospace().color(gpu_col));
-    });
+    if let Some(c) = cols.gpu {
+        let (gpu_txt, gpu_col) = format_gpu_cell(proc.gpu_percent, proc.gpu_vram_bytes);
+        cell(ui, rect, c, right, |ui| {
+            ui.label(RichText::new(gpu_txt).size(13.0).monospace().color(gpu_col));
+        });
+    }
 
     cell(ui, rect, cols.ram, right, |ui| {
         ui.label(
@@ -2490,9 +2601,11 @@ fn render_single_row(
         );
     });
 
-    cell(ui, rect, cols.status, right, |ui| {
-        ui.label(RichText::new(&proc.status_label).size(13.0).color(TEXT_DIM));
-    });
+    if let Some(c) = cols.status {
+        cell(ui, rect, c, right, |ui| {
+            ui.label(RichText::new(&proc.status_label).size(13.0).color(TEXT_DIM));
+        });
+    }
 
     cell(ui, rect, cols.action, right, |ui| {
         let (label, col) = if protected {

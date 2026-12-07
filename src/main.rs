@@ -93,7 +93,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1180.0, 740.0])
-            .with_min_inner_size([860.0, 540.0])
+            .with_min_inner_size([560.0, 440.0])
             .with_title("Periramance — IRA System Monitor")
             .with_icon(theme::load_window_icon()),
         ..Default::default()
