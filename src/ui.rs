@@ -1808,7 +1808,7 @@ fn render_inspector_modal(
     egui::Window::new(format!("INSPECTOR · PID {}", proc.pid))
         .collapsible(false)
         .resizable(false)
-        .fixed_width(520.0)
+        .max_width(520.0)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .frame(
             Frame::new()
