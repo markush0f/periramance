@@ -11,8 +11,8 @@ use crate::monitor::{
     BatteryInfo, ProcessEntry, SystemMonitor, SystemSnapshot, format_bytes, format_duration,
 };
 use crate::theme::{
-    self, BG, BG_SUBTLE, ChartSpec, HAIRLINE, IRA_LILAC, IRA_RED, IRA_VIOLET, IRA_VIOLET_HI, TEXT,
-    TEXT_DIM,
+    self, BG, BG_SUBTLE, ChartSpec, HAIRLINE, IRA_LILAC, IRA_RED, IRA_VIOLET, IRA_VIOLET_HI, Icon,
+    TEXT, TEXT_DIM,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -274,8 +274,14 @@ fn render_top_bar(
         {
             state.paused = !state.paused;
         }
+        theme::draw_icon(
+            ui,
+            if state.paused { Icon::Play } else { Icon::Pause },
+            13.0,
+            pause_col,
+        );
 
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         for &sec in &[5u64, 2, 1] {
             let active = state.refresh_secs == sec;
             let col = if active { IRA_VIOLET_HI } else { TEXT_DIM };
@@ -304,7 +310,7 @@ fn render_top_bar(
             } else {
                 TEXT_DIM
             };
-            let mut parts = vec![format!("BAT {}%", bat.capacity_pct)];
+            let mut parts = vec![format!("{}%", bat.capacity_pct)];
             if avail_w >= 760.0 {
                 if let Some(w) = bat.power_watts
                     && w > 0.2
@@ -322,26 +328,28 @@ fn render_top_bar(
                     .color(bat_col),
             )
             .on_hover_text(format!("Estado: {}", bat.status));
+            theme::draw_icon(ui, Icon::Battery, 15.0, bat_col);
         }
     };
 
     let render_tabs = |ui: &mut egui::Ui, state: &mut UiState| {
-        tab_link(ui, &mut state.active_tab, ActiveTab::Overview, "TELEMETRÍA");
+        tab_link(ui, &mut state.active_tab, ActiveTab::Overview, Icon::Cpu, "TELEMETRÍA");
         ui.add_space(8.0);
         tab_link(
             ui,
             &mut state.active_tab,
             ActiveTab::Processes,
+            Icon::Processes,
             &format!("PROCESOS [{proc_count}]"),
         );
         ui.add_space(8.0);
-        tab_link(ui, &mut state.active_tab, ActiveTab::Storage, &storage_lbl);
+        tab_link(ui, &mut state.active_tab, ActiveTab::Storage, Icon::Disk, &storage_lbl);
         ui.add_space(8.0);
-        tab_link(ui, &mut state.active_tab, ActiveTab::Network, "RED");
+        tab_link(ui, &mut state.active_tab, ActiveTab::Network, Icon::Network, "RED");
         ui.add_space(8.0);
-        tab_link(ui, &mut state.active_tab, ActiveTab::Devices, "DISPOSITIVOS");
+        tab_link(ui, &mut state.active_tab, ActiveTab::Devices, Icon::Bluetooth, "DISPOSITIVOS");
         ui.add_space(8.0);
-        tab_link(ui, &mut state.active_tab, ActiveTab::System, "SISTEMA");
+        tab_link(ui, &mut state.active_tab, ActiveTab::System, Icon::System, "SISTEMA");
     };
 
     ui.horizontal(|ui| {
@@ -373,19 +381,32 @@ fn render_top_bar(
     }
 }
 
-fn tab_link(ui: &mut egui::Ui, active_tab: &mut ActiveTab, target: ActiveTab, label: &str) {
+fn tab_link(
+    ui: &mut egui::Ui,
+    active_tab: &mut ActiveTab,
+    target: ActiveTab,
+    icon: Icon,
+    label: &str,
+) {
     let selected = *active_tab == target;
     let color = if selected { TEXT } else { TEXT_DIM };
-    let resp = ui.add(
-        Button::new(RichText::new(label).size(14.0).monospace().strong().color(color))
-            .fill(Color32::TRANSPARENT),
-    );
+    let icon_col = if selected { IRA_VIOLET_HI } else { TEXT_DIM };
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            theme::draw_icon(ui, icon, 14.0, icon_col);
+            ui.add(
+                Button::new(RichText::new(label).size(13.5).monospace().strong().color(color))
+                    .fill(Color32::TRANSPARENT),
+            )
+        })
+        .inner;
     if selected {
         let r = resp.rect;
         ui.painter().line_segment(
             [
-                Pos2::new(r.left() + 4.0, r.bottom() + 2.0),
-                Pos2::new(r.right() - 4.0, r.bottom() + 2.0),
+                Pos2::new(r.left() - 16.0, r.bottom() + 2.0),
+                Pos2::new(r.right() - 2.0, r.bottom() + 2.0),
             ],
             Stroke::new(2.0_f32, IRA_VIOLET),
         );
@@ -499,6 +520,7 @@ fn render_overview(
                 draw_accent_rule(ui, IRA_VIOLET_HI);
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
+                    theme::draw_icon(ui, Icon::Cpu, 15.0, IRA_VIOLET_HI);
                     ui.label(
                         RichText::new("CPU")
                             .size(13.5)
@@ -577,6 +599,7 @@ fn render_overview(
                 draw_accent_rule(ui, IRA_RED);
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
+                    theme::draw_icon(ui, Icon::Gpu, 15.0, IRA_RED);
                     ui.label(
                         RichText::new("GPU")
                             .size(13.5)
@@ -699,6 +722,7 @@ fn render_overview(
                 ui.add_space(10.0);
                 let mem_pct = snapshot.memory_percent();
                 ui.horizontal(|ui| {
+                    theme::draw_icon(ui, Icon::Ram, 15.0, IRA_LILAC);
                     ui.label(
                         RichText::new("MEMORIA")
                             .size(13.5)
@@ -1351,20 +1375,23 @@ fn render_devices(
                     .color(TEXT),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        Button::new(
-                            RichText::new("ACTUALIZAR")
-                                .size(12.5)
-                                .monospace()
-                                .color(IRA_VIOLET_HI),
+                ui.horizontal(|ui| {
+                    theme::draw_icon(ui, Icon::Refresh, 14.0, IRA_VIOLET_HI);
+                    if ui
+                        .add(
+                            Button::new(
+                                RichText::new("ACTUALIZAR")
+                                    .size(12.5)
+                                    .monospace()
+                                    .color(IRA_VIOLET_HI),
+                            )
+                            .fill(Color32::TRANSPARENT),
                         )
-                        .fill(Color32::TRANSPARENT),
-                    )
-                    .clicked()
-                {
-                    *action = Some(UiAction::Device(DeviceAction::Refresh));
-                }
+                        .clicked()
+                    {
+                        *action = Some(UiAction::Device(DeviceAction::Refresh));
+                    }
+                });
             });
         });
 
@@ -1379,6 +1406,7 @@ fn render_devices(
             |ui| {
                 let action = &mut left_action;
                 ui.horizontal(|ui| {
+                    theme::draw_icon(ui, Icon::Bluetooth, 15.0, IRA_VIOLET_HI);
                     ui.label(
                         RichText::new("BLUETOOTH")
                             .size(13.5)
@@ -1580,13 +1608,16 @@ fn render_devices(
             },
             |ui| {
                 let action = &mut right_action;
-                ui.label(
-                    RichText::new("UNIDADES EXTERNAS (USB / CABLE)")
-                        .size(13.5)
-                        .monospace()
-                        .strong()
-                        .color(IRA_VIOLET_HI),
-                );
+                ui.horizontal(|ui| {
+                    theme::draw_icon(ui, Icon::Disk, 15.0, IRA_VIOLET_HI);
+                    ui.label(
+                        RichText::new("UNIDADES EXTERNAS (USB / CABLE)")
+                            .size(13.5)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                    );
+                });
                     ui.add_space(8.0);
 
                     if devices.removable_drives.is_empty() {
@@ -1685,16 +1716,19 @@ fn render_devices(
                     theme::draw_hairline_h(ui);
                     ui.add_space(14.0);
 
-                    ui.label(
-                        RichText::new(format!(
-                            "PERIFÉRICOS POR CABLE ({})",
-                            devices.usb_devices.len()
-                        ))
-                        .size(13.5)
-                        .monospace()
-                        .strong()
-                        .color(IRA_VIOLET_HI),
-                    );
+                    ui.horizontal(|ui| {
+                        theme::draw_icon(ui, Icon::Usb, 15.0, IRA_VIOLET_HI);
+                        ui.label(
+                            RichText::new(format!(
+                                "PERIFÉRICOS POR CABLE ({})",
+                                devices.usb_devices.len()
+                            ))
+                            .size(13.5)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                        );
+                    });
                     ui.add_space(8.0);
 
                     if devices.usb_devices.is_empty() {
@@ -1837,13 +1871,16 @@ fn render_system_info(
         render_two_way(
             ui,
             |ui| {
-                ui.label(
-                    RichText::new("SISTEMA OPERATIVO")
-                        .size(13.0)
-                        .monospace()
-                        .strong()
-                        .color(IRA_VIOLET_HI),
-                );
+                ui.horizontal(|ui| {
+                    theme::draw_icon(ui, Icon::System, 15.0, IRA_VIOLET_HI);
+                    ui.label(
+                        RichText::new("SISTEMA OPERATIVO")
+                            .size(13.0)
+                            .monospace()
+                            .strong()
+                            .color(IRA_VIOLET_HI),
+                    );
+                });
                     ui.add_space(8.0);
                     info_row(ui, "DISTRIBUCIÓN", &info.os_name);
                     info_row(ui, "KERNEL", &info.kernel);
@@ -1861,13 +1898,16 @@ fn render_system_info(
                     theme::draw_hairline_h(ui);
                     ui.add_space(14.0);
 
-                    ui.label(
-                        RichText::new("HARDWARE")
-                            .size(13.0)
-                            .monospace()
-                            .strong()
-                            .color(IRA_VIOLET_HI),
-                    );
+                    ui.horizontal(|ui| {
+                        theme::draw_icon(ui, Icon::Cpu, 15.0, IRA_VIOLET_HI);
+                        ui.label(
+                            RichText::new("HARDWARE")
+                                .size(13.0)
+                                .monospace()
+                                .strong()
+                                .color(IRA_VIOLET_HI),
+                        );
+                    });
                     ui.add_space(8.0);
                     if !info.vendor.is_empty() || !info.model.is_empty() {
                         info_row(
@@ -1911,6 +1951,7 @@ fn render_system_info(
             },
             |ui| {
                 ui.horizontal(|ui| {
+                    theme::draw_icon(ui, Icon::Network, 15.0, IRA_VIOLET_HI);
                     ui.label(
                         RichText::new("RED E IP")
                             .size(13.0)
@@ -2016,13 +2057,16 @@ fn render_system_info(
                     theme::draw_hairline_h(ui);
                     ui.add_space(14.0);
 
-                    ui.label(
-                        RichText::new("DISPOSITIVOS I/O (USB)")
-                            .size(13.0)
-                            .monospace()
-                            .strong()
-                            .color(IRA_VIOLET_HI),
-                    );
+                    ui.horizontal(|ui| {
+                        theme::draw_icon(ui, Icon::Usb, 15.0, IRA_VIOLET_HI);
+                        ui.label(
+                            RichText::new("DISPOSITIVOS I/O (USB)")
+                                .size(13.0)
+                                .monospace()
+                                .strong()
+                                .color(IRA_VIOLET_HI),
+                        );
+                    });
                     ui.add_space(8.0);
                     if info.usb_devices.is_empty() {
                         ui.label(
@@ -2047,6 +2091,7 @@ fn render_system_info(
 
 fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSnapshot) {
     ui.horizontal_wrapped(|ui| {
+        theme::draw_icon(ui, Icon::Search, 15.0, TEXT_DIM);
         let search_w = (ui.available_width() * 0.35).clamp(160.0, 260.0);
         let search_resp = ui.add(
             egui::TextEdit::singleline(&mut state.search_query)

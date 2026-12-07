@@ -128,6 +128,198 @@ fn install_system_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Cpu,
+    Gpu,
+    Ram,
+    Disk,
+    Network,
+    Bluetooth,
+    Usb,
+    System,
+    Battery,
+    Processes,
+    Pause,
+    Play,
+    Search,
+    Refresh,
+}
+
+/// Crisp 1.5px-stroke geometric vector icons painted directly on GPU (zero external deps).
+pub fn draw_icon(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let p = ui.painter();
+    let s = Stroke::new((size * 0.1).clamp(1.2, 1.8), color);
+    let r = rect.shrink(size * 0.12);
+    let c = r.center();
+    let w = r.width();
+    let h = r.height();
+
+    match icon {
+        Icon::Cpu => {
+            let body = r.shrink(w * 0.2);
+            p.rect_stroke(body, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            p.rect_filled(body.shrink(body.width() * 0.32), CornerRadius::ZERO, color);
+            for f in [0.32_f32, 0.68] {
+                let x = body.left() + body.width() * f;
+                let y = body.top() + body.height() * f;
+                p.line_segment([Pos2::new(x, r.top()), Pos2::new(x, body.top())], s);
+                p.line_segment([Pos2::new(x, body.bottom()), Pos2::new(x, r.bottom())], s);
+                p.line_segment([Pos2::new(r.left(), y), Pos2::new(body.left(), y)], s);
+                p.line_segment([Pos2::new(body.right(), y), Pos2::new(r.right(), y)], s);
+            }
+        }
+        Icon::Gpu => {
+            let card = Rect::from_center_size(c, Vec2::new(w, h * 0.66));
+            p.rect_stroke(card, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            let rad = card.height() * 0.28;
+            p.circle_stroke(Pos2::new(c.x - w * 0.22, c.y), rad, s);
+            p.circle_stroke(Pos2::new(c.x + w * 0.22, c.y), rad, s);
+        }
+        Icon::Ram => {
+            let stick = Rect::from_center_size(Pos2::new(c.x, c.y - h * 0.08), Vec2::new(w, h * 0.56));
+            p.rect_stroke(stick, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            for f in [0.25_f32, 0.5, 0.75] {
+                let x = stick.left() + stick.width() * f;
+                p.line_segment(
+                    [Pos2::new(x, stick.bottom()), Pos2::new(x, r.bottom())],
+                    s,
+                );
+            }
+        }
+        Icon::Disk => {
+            let drive = Rect::from_center_size(c, Vec2::new(w * 0.88, h * 0.82));
+            p.rect_stroke(drive, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            let split_y = drive.bottom() - drive.height() * 0.34;
+            p.line_segment(
+                [Pos2::new(drive.left(), split_y), Pos2::new(drive.right(), split_y)],
+                s,
+            );
+            p.circle_filled(
+                Pos2::new(drive.right() - drive.width() * 0.22, (split_y + drive.bottom()) * 0.5),
+                (size * 0.07).max(1.2),
+                color,
+            );
+        }
+        Icon::Network => {
+            // Crisp down/up transfer arrows
+            let lx = c.x - w * 0.22;
+            let rx = c.x + w * 0.22;
+            let ah = h * 0.22;
+            p.line_segment([Pos2::new(lx, r.top()), Pos2::new(lx, r.bottom())], s);
+            p.line_segment([Pos2::new(lx - ah, r.bottom() - ah), Pos2::new(lx, r.bottom())], s);
+            p.line_segment([Pos2::new(lx + ah, r.bottom() - ah), Pos2::new(lx, r.bottom())], s);
+
+            p.line_segment([Pos2::new(rx, r.bottom()), Pos2::new(rx, r.top())], s);
+            p.line_segment([Pos2::new(rx - ah, r.top() + ah), Pos2::new(rx, r.top())], s);
+            p.line_segment([Pos2::new(rx + ah, r.top() + ah), Pos2::new(rx, r.top())], s);
+        }
+        Icon::Bluetooth => {
+            let pts = vec![
+                Pos2::new(c.x - w * 0.24, c.y - h * 0.2),
+                Pos2::new(c.x + w * 0.26, c.y + h * 0.22),
+                Pos2::new(c.x, r.bottom()),
+                Pos2::new(c.x, r.top()),
+                Pos2::new(c.x + w * 0.26, c.y - h * 0.22),
+                Pos2::new(c.x - w * 0.24, c.y + h * 0.2),
+            ];
+            p.add(Shape::line(pts, s));
+        }
+        Icon::Usb => {
+            p.line_segment([Pos2::new(c.x, r.top()), Pos2::new(c.x, r.bottom())], s);
+            p.line_segment(
+                [Pos2::new(c.x - w * 0.16, r.top() + h * 0.18), Pos2::new(c.x, r.top())],
+                s,
+            );
+            p.line_segment(
+                [Pos2::new(c.x + w * 0.16, r.top() + h * 0.18), Pos2::new(c.x, r.top())],
+                s,
+            );
+            p.line_segment(
+                [Pos2::new(c.x, c.y + h * 0.18), Pos2::new(c.x - w * 0.28, c.y - h * 0.08)],
+                s,
+            );
+            p.line_segment(
+                [Pos2::new(c.x, c.y + h * 0.08), Pos2::new(c.x + w * 0.28, c.y - h * 0.14)],
+                s,
+            );
+            p.circle_filled(Pos2::new(c.x, r.bottom() - h * 0.08), (size * 0.1).max(1.4), color);
+        }
+        Icon::System => {
+            let screen = Rect::from_min_max(r.min, Pos2::new(r.right(), r.bottom() - h * 0.22));
+            p.rect_stroke(screen, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            p.line_segment(
+                [Pos2::new(c.x, screen.bottom()), Pos2::new(c.x, r.bottom())],
+                s,
+            );
+            p.line_segment(
+                [Pos2::new(c.x - w * 0.26, r.bottom()), Pos2::new(c.x + w * 0.26, r.bottom())],
+                s,
+            );
+        }
+        Icon::Battery => {
+            let body = Rect::from_min_max(
+                Pos2::new(r.left(), c.y - h * 0.28),
+                Pos2::new(r.right() - w * 0.14, c.y + h * 0.28),
+            );
+            p.rect_stroke(body, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            p.line_segment(
+                [
+                    Pos2::new(r.right(), c.y - h * 0.13),
+                    Pos2::new(r.right(), c.y + h * 0.13),
+                ],
+                Stroke::new((size * 0.13).max(1.6), color),
+            );
+        }
+        Icon::Processes => {
+            for f in [0.2_f32, 0.5, 0.8] {
+                let y = r.top() + h * f;
+                p.circle_filled(Pos2::new(r.left() + w * 0.1, y), (size * 0.07).max(1.1), color);
+                p.line_segment([Pos2::new(r.left() + w * 0.3, y), Pos2::new(r.right(), y)], s);
+            }
+        }
+        Icon::Pause => {
+            let dx = w * 0.2;
+            p.line_segment([Pos2::new(c.x - dx, r.top() + h * 0.1), Pos2::new(c.x - dx, r.bottom() - h * 0.1)], Stroke::new(s.width * 1.25, color));
+            p.line_segment([Pos2::new(c.x + dx, r.top() + h * 0.1), Pos2::new(c.x + dx, r.bottom() - h * 0.1)], Stroke::new(s.width * 1.25, color));
+        }
+        Icon::Play => {
+            let tri = vec![
+                Pos2::new(r.left() + w * 0.2, r.top() + h * 0.1),
+                Pos2::new(r.right() - w * 0.1, c.y),
+                Pos2::new(r.left() + w * 0.2, r.bottom() - h * 0.1),
+            ];
+            p.add(Shape::convex_polygon(tri, color, Stroke::NONE));
+        }
+        Icon::Search => {
+            let lc = Pos2::new(c.x - w * 0.1, c.y - h * 0.1);
+            let rad = w * 0.32;
+            p.circle_stroke(lc, rad, s);
+            p.line_segment(
+                [
+                    Pos2::new(lc.x + rad * 0.72, lc.y + rad * 0.72),
+                    Pos2::new(r.right(), r.bottom()),
+                ],
+                s,
+            );
+        }
+        Icon::Refresh => {
+            let rad = w * 0.38;
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = -0.6 + (std::f32::consts::TAU * 0.76) * (i as f32 / 16.0);
+                    Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(pts, s));
+            let tip = Pos2::new(c.x + rad * (-0.6_f32).cos(), c.y + rad * (-0.6_f32).sin());
+            p.line_segment([Pos2::new(tip.x - w * 0.18, tip.y), tip], s);
+            p.line_segment([Pos2::new(tip.x, tip.y - h * 0.18), tip], s);
+        }
+    }
+}
+
 pub fn metric_color(pct: f32) -> Color32 {
     if pct >= 82.0 {
         IRA_RED
