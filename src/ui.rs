@@ -2867,14 +2867,17 @@ fn render_inspector_modal(
                         )
                         .clicked()
                 {
-                    let target = if let Some(rest) = proc.cwd.strip_prefix('~') {
-                        std::env::var("HOME")
-                            .map(|h| format!("{h}{rest}"))
-                            .unwrap_or_else(|_| proc.cwd.clone())
-                    } else {
-                        proc.cwd.clone()
-                    };
-                    let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let target = if let Some(rest) = proc.cwd.strip_prefix('~') {
+                            std::env::var("HOME")
+                                .map(|h| format!("{h}{rest}"))
+                                .unwrap_or_else(|_| proc.cwd.clone())
+                        } else {
+                            proc.cwd.clone()
+                        };
+                        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+                    }
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

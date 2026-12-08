@@ -4,7 +4,7 @@ mod monitor;
 mod theme;
 mod ui;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui;
 
@@ -18,7 +18,7 @@ struct PeriramanceApp {
     devices: DeviceManager,
     snapshot: SystemSnapshot,
     ui_state: UiState,
-    last_refresh: Instant,
+    last_refresh_secs: f64,
 }
 
 impl PeriramanceApp {
@@ -27,6 +27,7 @@ impl PeriramanceApp {
         let mut monitor = SystemMonitor::new();
         let devices = DeviceManager::new();
         let snapshot = monitor.refresh();
+        let now = ctx.input(|i| i.time);
 
         Self {
             logo,
@@ -34,21 +35,22 @@ impl PeriramanceApp {
             devices,
             snapshot,
             ui_state: UiState::default(),
-            last_refresh: Instant::now(),
+            last_refresh_secs: now,
         }
     }
 
-    fn refresh_now(&mut self) {
+    fn refresh_now(&mut self, now: f64) {
         self.snapshot = self.monitor.refresh();
-        self.last_refresh = Instant::now();
+        self.last_refresh_secs = now;
     }
 }
 
 impl eframe::App for PeriramanceApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let interval = Duration::from_secs(self.ui_state.refresh_secs);
-        if !self.ui_state.paused && self.last_refresh.elapsed() >= interval {
-            self.refresh_now();
+        let now = ctx.input(|i| i.time);
+        let interval = self.ui_state.refresh_secs as f64;
+        if !self.ui_state.paused && (now - self.last_refresh_secs) >= interval {
+            self.refresh_now(now);
         }
 
         if let Some(fb) = self.devices.take_feedback() {
@@ -69,7 +71,7 @@ impl eframe::App for PeriramanceApp {
                     match self.monitor.terminate_processes(&pids, force) {
                         Ok(msg) => {
                             self.ui_state.status_banner = Some((true, msg));
-                            self.refresh_now();
+                            self.refresh_now(now);
                         }
                         Err(err) => {
                             self.ui_state.status_banner = Some((false, err));
@@ -83,12 +85,14 @@ impl eframe::App for PeriramanceApp {
         }
 
         if !self.ui_state.paused {
-            let remaining = interval.saturating_sub(self.last_refresh.elapsed());
-            ctx.request_repaint_after(remaining.max(Duration::from_millis(100)));
+            let elapsed = (now - self.last_refresh_secs).max(0.0);
+            let remaining = (interval - elapsed).max(0.1);
+            ctx.request_repaint_after(Duration::from_secs_f64(remaining));
         }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -108,4 +112,46 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(PeriramanceApp::new(&cc.egui_ctx)))
         }),
     )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use eframe::wasm_bindgen::JsCast as _;
+
+    let web_options = eframe::WebOptions::default();
+
+    wasm_bindgen_futures::spawn_local(async {
+        let document = web_sys::window()
+            .expect("No window")
+            .document()
+            .expect("No document");
+
+        let canvas = document
+            .get_element_by_id("periramance_canvas")
+            .expect("Failed to find periramance_canvas")
+            .dyn_into::<web_sys::HtmlCanvasElement>()
+            .expect("periramance_canvas is not a HtmlCanvasElement");
+
+        let start_result = eframe::WebRunner::new()
+            .start(
+                canvas,
+                web_options,
+                Box::new(|cc| {
+                    theme::apply_ira_theme(&cc.egui_ctx);
+                    Ok(Box::new(PeriramanceApp::new(&cc.egui_ctx)))
+                }),
+            )
+            .await;
+
+        if let Some(loading) = document.get_element_by_id("loading_text") {
+            match start_result {
+                Ok(_) => loading.remove(),
+                Err(e) => {
+                    loading.set_inner_html(&format!(
+                        "<p>Failed to start Periramance demo: {e:?}</p>"
+                    ));
+                }
+            }
+        }
+    });
 }

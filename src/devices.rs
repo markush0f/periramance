@@ -1,5 +1,7 @@
 use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -58,6 +60,7 @@ pub struct DeviceManager {
     state: Arc<Mutex<DevicesSnapshot>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DeviceManager {
     pub fn new() -> Self {
         let mgr = Self {
@@ -205,6 +208,7 @@ impl DeviceManager {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn update_after_action(state: &Arc<Mutex<DevicesSnapshot>>, feedback: (bool, String)) {
     let (bt_available, bt_powered, bt_devices) = read_bluetooth_state();
     let usb_devices = read_usb_devices();
@@ -219,6 +223,7 @@ fn update_after_action(state: &Arc<Mutex<DevicesSnapshot>>, feedback: (bool, Str
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_cmd(bin: &str, args: &[&str]) -> Result<String, String> {
     let output = Command::new(bin)
         .args(args)
@@ -240,6 +245,7 @@ fn run_cmd(bin: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_bluetooth_state() -> (bool, bool, Vec<BluetoothDevice>) {
     let Ok(show) = run_cmd("bluetoothctl", &["show"]) else {
         return (false, false, Vec::new());
@@ -345,6 +351,7 @@ pub fn format_usb_speed(mbps: &str) -> String {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_usb_devices() -> Vec<UsbDevice> {
     let Ok(entries) = std::fs::read_dir("/sys/bus/usb/devices") else {
         return Vec::new();
@@ -464,6 +471,7 @@ pub fn parse_lsblk_removable(output: &str) -> Vec<RemovableDrive> {
     drives
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_removable_drives() -> Vec<RemovableDrive> {
     let Ok(out) = run_cmd(
         "lsblk",
@@ -474,9 +482,192 @@ fn read_removable_drives() -> Vec<RemovableDrive> {
     parse_lsblk_removable(&out)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(dead_code)]
 fn _path_exists(p: &str) -> bool {
     Path::new(p).exists()
+}
+
+#[cfg(target_arch = "wasm32")]
+impl DeviceManager {
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(mock_devices_snapshot())),
+        }
+    }
+
+    pub fn snapshot(&self) -> DevicesSnapshot {
+        self.state.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn take_feedback(&self) -> Option<(bool, String)> {
+        self.state.lock().ok()?.last_feedback.take()
+    }
+
+    pub fn dispatch(&self, action: DeviceAction) {
+        let Ok(mut g) = self.state.lock() else {
+            return;
+        };
+        match action {
+            DeviceAction::Refresh => {
+                g.bt_scanning = false;
+                g.last_feedback = Some((true, "Dispositivos demo actualizados.".into()));
+            }
+            DeviceAction::OpenPath(path) => {
+                g.last_feedback = Some((true, format!("Demo web: ruta simulada ({path}).")));
+            }
+            DeviceAction::BtSetPower(on) => {
+                g.bt_powered = on;
+                if !on {
+                    for d in &mut g.bt_devices {
+                        d.connected = false;
+                    }
+                    g.bt_scanning = false;
+                }
+                g.last_feedback = Some((
+                    true,
+                    if on {
+                        "Bluetooth encendido (demo).".into()
+                    } else {
+                        "Bluetooth apagado (demo).".into()
+                    },
+                ));
+            }
+            DeviceAction::BtScan => {
+                g.bt_scanning = !g.bt_scanning;
+                g.last_feedback = Some((
+                    true,
+                    if g.bt_scanning {
+                        "Escaneando dispositivos cercanos (demo)...".into()
+                    } else {
+                        "Escaneo detenido.".into()
+                    },
+                ));
+            }
+            DeviceAction::BtConnect(mac) => {
+                if let Some(d) = g.bt_devices.iter_mut().find(|d| d.mac == mac) {
+                    d.connected = true;
+                    d.paired = true;
+                    g.last_feedback = Some((true, format!("{} conectado.", d.name)));
+                }
+            }
+            DeviceAction::BtDisconnect(mac) => {
+                if let Some(d) = g.bt_devices.iter_mut().find(|d| d.mac == mac) {
+                    d.connected = false;
+                    g.last_feedback = Some((true, format!("{} desconectado.", d.name)));
+                }
+            }
+            DeviceAction::BtPairAndConnect(mac) => {
+                if let Some(d) = g.bt_devices.iter_mut().find(|d| d.mac == mac) {
+                    d.paired = true;
+                    d.connected = true;
+                    g.last_feedback = Some((true, format!("{} emparejado y conectado.", d.name)));
+                }
+            }
+            DeviceAction::BtRemove(mac) => {
+                g.bt_devices.retain(|d| d.mac != mac);
+                g.last_feedback = Some((true, "Dispositivo eliminado.".into()));
+            }
+            DeviceAction::MountDrive(dev) => {
+                if let Some(d) = g.removable_drives.iter_mut().find(|d| d.device == dev) {
+                    d.mount_point = Some(format!("/media/demo/{dev}"));
+                    g.last_feedback = Some((true, format!("{} montado en /media/demo/{dev}.", d.model)));
+                }
+            }
+            DeviceAction::EjectDrive { device, .. } => {
+                if let Some(d) = g.removable_drives.iter_mut().find(|d| d.device == device) {
+                    d.mount_point = None;
+                    g.last_feedback = Some((true, format!("{} expulsado de forma segura.", d.model)));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn mock_devices_snapshot() -> DevicesSnapshot {
+    DevicesSnapshot {
+        bt_available: true,
+        bt_powered: true,
+        bt_scanning: false,
+        bt_devices: vec![
+            BluetoothDevice {
+                mac: "AC:80:0A:4F:19:C2".into(),
+                name: "Sony WH-1000XM5".into(),
+                connected: true,
+                paired: true,
+                battery_pct: Some(84),
+                icon_kind: "Audio".into(),
+            },
+            BluetoothDevice {
+                mac: "E4:5F:01:88:2B:10".into(),
+                name: "Logitech MX Master 3S".into(),
+                connected: true,
+                paired: true,
+                battery_pct: Some(67),
+                icon_kind: "Mouse".into(),
+            },
+            BluetoothDevice {
+                mac: "D8:3A:DD:11:7E:04".into(),
+                name: "Keychron K3 Pro".into(),
+                connected: false,
+                paired: true,
+                battery_pct: Some(92),
+                icon_kind: "Teclado".into(),
+            },
+            BluetoothDevice {
+                mac: "7C:2E:BD:55:A0:91".into(),
+                name: "DualSense Wireless Controller".into(),
+                connected: false,
+                paired: false,
+                battery_pct: None,
+                icon_kind: "Gamepad".into(),
+            },
+        ],
+        usb_devices: vec![
+            UsbDevice {
+                port: "1-2".into(),
+                name: "USB-C Dock Gigabit Ethernet".into(),
+                manufacturer: "Realtek".into(),
+                speed_label: "USB 3.0 (5 Gbps)".into(),
+            },
+            UsbDevice {
+                port: "1-4".into(),
+                name: "Logi Bolt Receiver".into(),
+                manufacturer: "Logitech".into(),
+                speed_label: "USB 1.1 (12 Mbps)".into(),
+            },
+            UsbDevice {
+                port: "2-1".into(),
+                name: "Extreme Portable SSD".into(),
+                manufacturer: "SanDisk".into(),
+                speed_label: "USB 3.2 (10 Gbps)".into(),
+            },
+            UsbDevice {
+                port: "3-3".into(),
+                name: "HD Pro Webcam C920".into(),
+                manufacturer: "Logitech".into(),
+                speed_label: "USB 2.0 (480 Mbps)".into(),
+            },
+        ],
+        removable_drives: vec![
+            RemovableDrive {
+                device: "sda1".into(),
+                parent_disk: "sda".into(),
+                model: "SanDisk Extreme SSD".into(),
+                size: "931.5G".into(),
+                mount_point: Some("/media/demo/extreme-ssd".into()),
+            },
+            RemovableDrive {
+                device: "sdb1".into(),
+                parent_disk: "sdb".into(),
+                model: "Samsung FIT Plus".into(),
+                size: "119.5G".into(),
+                mount_point: None,
+            },
+        ],
+        last_feedback: None,
+    }
 }
 
 #[cfg(test)]

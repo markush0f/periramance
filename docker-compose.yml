@@ -1,0 +1,10 @@
+services:
+  periramance-demo:
+    build: .
+    container_name: periramance-demo
+    restart: unless-stopped
+    environment:
+      # Space-separated origins allowed to embed this demo in an <iframe>
+      ALLOWED_ORIGINS: "https://tu-astro.com http://localhost:4321"
+    ports:
+      - "127.0.0.1:8080:80"

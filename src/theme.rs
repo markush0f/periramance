@@ -1,8 +1,8 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Mesh, Pos2,
-    Rect, Shape, Stroke, Vec2,
+    self, Align2, Color32, CornerRadius, FontId, Mesh, Pos2, Rect, Shape, Stroke, Vec2,
 };
 
 use crate::monitor::HistoryBuffer;
@@ -102,16 +102,17 @@ pub fn apply_ira_theme(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn install_system_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = egui::FontDefinitions::default();
     let sans_path = Path::new("/usr/share/fonts/opentype/fira/FiraSans-Regular.otf");
     let mono_path = Path::new("/usr/share/fonts/opentype/fira/FiraMono-Regular.otf");
 
     if let Ok(bytes) = std::fs::read(sans_path) {
         fonts
             .font_data
-            .insert("fira_sans".to_string(), FontData::from_owned(bytes).into());
-        if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+            .insert("fira_sans".to_string(), egui::FontData::from_owned(bytes).into());
+        if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
             fam.insert(0, "fira_sans".to_string());
         }
     }
@@ -119,14 +120,17 @@ fn install_system_fonts(ctx: &egui::Context) {
     if let Ok(bytes) = std::fs::read(mono_path) {
         fonts
             .font_data
-            .insert("fira_mono".to_string(), FontData::from_owned(bytes).into());
-        if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
+            .insert("fira_mono".to_string(), egui::FontData::from_owned(bytes).into());
+        if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
             fam.insert(0, "fira_mono".to_string());
         }
     }
 
     ctx.set_fonts(fonts);
 }
+
+#[cfg(target_arch = "wasm32")]
+fn install_system_fonts(_ctx: &egui::Context) {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {

@@ -1,13 +1,27 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::{HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
 use std::ffi::OsString;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::Command;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
+#[cfg(not(target_arch = "wasm32"))]
 use sysinfo::{
     CpuRefreshKind, Disks, MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessStatus,
     ProcessesToUpdate, RefreshKind, Signal, System, UpdateKind,
 };
+
+#[cfg(target_arch = "wasm32")]
+#[path = "monitor_mock.rs"]
+mod mock_monitor;
+#[cfg(target_arch = "wasm32")]
+pub use mock_monitor::SystemMonitor;
 
 pub const HISTORY_CAPACITY: usize = 60;
 
@@ -220,6 +234,10 @@ impl SystemSnapshot {
         (self.used_swap as f64 / self.total_swap as f64 * 100.0) as f32
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native_monitor {
+use super::*;
 
 #[derive(Clone, Default)]
 struct GpuPollState {
@@ -1254,6 +1272,10 @@ fn read_dns_servers() -> Vec<String> {
         .map(|c| parse_resolv_conf(&c))
         .unwrap_or_default()
 }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use native_monitor::*;
 
 pub fn format_duration(secs: u64) -> String {
     if secs >= 86400 {
