@@ -22,7 +22,7 @@ pub const IRA_VIOLET_HI: Color32 = Color32::from_rgb(156, 112, 255); // #9c70ff
 pub const IRA_LILAC: Color32 = Color32::from_rgb(204, 178, 229); // #ccb2e5
 pub const IRA_RED: Color32 = Color32::from_rgb(236, 56, 60); // #ec383c
 
-const LOGO_PNG: &[u8] = include_bytes!("../assets/ira-logo-192.png");
+const LOGO_PNG: &[u8] = include_bytes!("../assets/periramance.png");
 
 pub fn load_logo_rgba() -> (u32, u32, Vec<u8>) {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(LOGO_PNG));
@@ -549,8 +549,8 @@ mod tests {
     #[test]
     fn embedded_ira_logo_decodes_as_rgba() {
         let (w, h, rgba) = load_logo_rgba();
-        assert_eq!(w, 192);
-        assert_eq!(h, 192);
+        assert_eq!(w, 256);
+        assert_eq!(h, 256);
         assert_eq!(rgba.len(), (w * h * 4) as usize);
     }
 }
