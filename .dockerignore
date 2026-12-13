@@ -3,3 +3,4 @@ web-dist
 .git
 README.md
 install.sh
+install.ps1
