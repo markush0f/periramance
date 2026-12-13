@@ -105,24 +105,46 @@ pub fn apply_ira_theme(ctx: &egui::Context) {
 #[cfg(not(target_arch = "wasm32"))]
 fn install_system_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let sans_path = Path::new("/usr/share/fonts/opentype/fira/FiraSans-Regular.otf");
-    let mono_path = Path::new("/usr/share/fonts/opentype/fira/FiraMono-Regular.otf");
 
-    if let Ok(bytes) = std::fs::read(sans_path) {
-        fonts
-            .font_data
-            .insert("fira_sans".to_string(), egui::FontData::from_owned(bytes).into());
-        if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-            fam.insert(0, "fira_sans".to_string());
+    #[cfg(target_os = "windows")]
+    let sans_candidates: &[&str] = &[
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+    ];
+    #[cfg(not(target_os = "windows"))]
+    let sans_candidates: &[&str] = &["/usr/share/fonts/opentype/fira/FiraSans-Regular.otf"];
+
+    #[cfg(target_os = "windows")]
+    let mono_candidates: &[&str] = &[
+        r"C:\Windows\Fonts\CascadiaMono.ttf",
+        r"C:\Windows\Fonts\consola.ttf",
+    ];
+    #[cfg(not(target_os = "windows"))]
+    let mono_candidates: &[&str] = &["/usr/share/fonts/opentype/fira/FiraMono-Regular.otf"];
+
+    for path in sans_candidates {
+        if let Ok(bytes) = std::fs::read(Path::new(path)) {
+            fonts.font_data.insert(
+                "sys_sans".to_string(),
+                egui::FontData::from_owned(bytes).into(),
+            );
+            if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                fam.insert(0, "sys_sans".to_string());
+            }
+            break;
         }
     }
 
-    if let Ok(bytes) = std::fs::read(mono_path) {
-        fonts
-            .font_data
-            .insert("fira_mono".to_string(), egui::FontData::from_owned(bytes).into());
-        if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-            fam.insert(0, "fira_mono".to_string());
+    for path in mono_candidates {
+        if let Ok(bytes) = std::fs::read(Path::new(path)) {
+            fonts.font_data.insert(
+                "sys_mono".to_string(),
+                egui::FontData::from_owned(bytes).into(),
+            );
+            if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                fam.insert(0, "sys_mono".to_string());
+            }
+            break;
         }
     }
 
