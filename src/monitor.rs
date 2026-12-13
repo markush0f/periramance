@@ -131,7 +131,7 @@ pub struct ProcessEntry {
     pub memory_bytes: u64,
     pub disk_read_bytes: u64,
     pub disk_written_bytes: u64,
-    pub uid: Option<u32>,
+    pub uid: Option<String>,
     pub is_zombie: bool,
     pub status_label: String,
     pub has_exe: bool,
@@ -215,7 +215,7 @@ pub struct SystemSnapshot {
     pub session_tx_bytes: u64,
     pub battery: Option<BatteryInfo>,
     pub processes: Vec<ProcessEntry>,
-    pub current_uid: Option<u32>,
+    pub current_uid: Option<String>,
     pub self_pid: u32,
 }
 
@@ -248,6 +248,14 @@ struct GpuPollState {
 pub struct SystemMonitor {
     sys: System,
     disks: Disks,
+    #[cfg(target_os = "windows")]
+    networks: sysinfo::Networks,
+    #[cfg(target_os = "windows")]
+    disk_io_counter: Option<crate::platform_win::DiskIoCounter>,
+    #[cfg(target_os = "windows")]
+    hw_inventory: Arc<Mutex<Option<crate::platform_win::WindowsHardwareInventory>>>,
+    #[cfg(target_os = "windows")]
+    hw_inventory_applied: bool,
     pub info: SystemInfo,
     pub cpu_history: HistoryBuffer,
     pub gpu_history: HistoryBuffer,
@@ -258,6 +266,7 @@ pub struct SystemMonitor {
     pub net_rx_history: HistoryBuffer,
     pub net_tx_history: HistoryBuffer,
     gpu_shared: Arc<Mutex<GpuPollState>>,
+    #[cfg(not(target_os = "windows"))]
     last_disk_io: Option<(u64, u64, Instant)>,
     last_net_io: Option<(HashMap<String, (u64, u64)>, Instant)>,
     session_rx_bytes: u64,
@@ -265,7 +274,7 @@ pub struct SystemMonitor {
     tick_count: u64,
     cached_disks: Vec<DiskEntry>,
     self_pid: u32,
-    current_uid: Option<u32>,
+    current_uid: Option<String>,
     home_dir: Option<String>,
 }
 
@@ -282,7 +291,7 @@ impl SystemMonitor {
         let current_uid = sys
             .process(Pid::from_u32(self_pid))
             .and_then(|p| p.user_id())
-            .map(|u| **u);
+            .map(|u| u.to_string());
 
         let cached_disks = collect_disks(&disks);
         let initial_gpu = GpuPollState {
@@ -292,12 +301,20 @@ impl SystemMonitor {
         let gpu_shared = Arc::new(Mutex::new(initial_gpu));
         let gpu_bg = Arc::clone(&gpu_shared);
 
-        // Background thread prevents nvidia-smi (~20ms) from ever stalling the UI thread.
+        // Background thread prevents nvidia-smi (~20ms) / PDH queries from stalling the UI thread.
         std::thread::spawn(move || {
+            #[cfg(target_os = "windows")]
+            let mut pdh_gpu = crate::platform_win::PdhGpuCounter::new();
+
             loop {
                 std::thread::sleep(Duration::from_millis(1500));
+                #[cfg(target_os = "windows")]
+                let metrics = read_nvidia_gpu().or_else(|| pdh_gpu.as_mut().and_then(|c| c.sample()));
+                #[cfg(not(target_os = "windows"))]
+                let metrics = read_gpu_metrics();
+
                 let sample = GpuPollState {
-                    metrics: read_gpu_metrics(),
+                    metrics,
                     per_pid: read_nvidia_process_gpu(),
                 };
                 if let Ok(mut guard) = gpu_bg.lock() {
@@ -306,13 +323,43 @@ impl SystemMonitor {
             }
         });
 
+        #[cfg(target_os = "windows")]
+        let networks = sysinfo::Networks::new_with_refreshed_list();
+        #[cfg(target_os = "windows")]
+        let disk_io_counter = crate::platform_win::DiskIoCounter::new();
+        #[cfg(target_os = "windows")]
+        let last_net_io = Some((read_windows_net_totals(&networks), Instant::now()));
+        #[cfg(target_os = "windows")]
+        let hw_inventory: Arc<Mutex<Option<crate::platform_win::WindowsHardwareInventory>>> =
+            Arc::new(Mutex::new(None));
+        #[cfg(target_os = "windows")]
+        {
+            let hw_bg = Arc::clone(&hw_inventory);
+            std::thread::spawn(move || {
+                let inv = crate::platform_win::read_hardware_inventory();
+                if let Ok(mut guard) = hw_bg.lock() {
+                    *guard = Some(inv);
+                }
+            });
+        }
+
+        #[cfg(not(target_os = "windows"))]
         let last_disk_io = read_diskstats_totals().map(|(r, w)| (r, w, Instant::now()));
+        #[cfg(not(target_os = "windows"))]
         let last_net_io = read_net_dev().map(|m| (m, Instant::now()));
         let info = collect_system_info(&sys);
 
         Self {
             sys,
             disks,
+            #[cfg(target_os = "windows")]
+            networks,
+            #[cfg(target_os = "windows")]
+            disk_io_counter,
+            #[cfg(target_os = "windows")]
+            hw_inventory,
+            #[cfg(target_os = "windows")]
+            hw_inventory_applied: false,
             info,
             cpu_history: HistoryBuffer::new(HISTORY_CAPACITY),
             gpu_history: HistoryBuffer::new(HISTORY_CAPACITY),
@@ -323,6 +370,7 @@ impl SystemMonitor {
             net_rx_history: HistoryBuffer::new(HISTORY_CAPACITY),
             net_tx_history: HistoryBuffer::new(HISTORY_CAPACITY),
             gpu_shared,
+            #[cfg(not(target_os = "windows"))]
             last_disk_io,
             last_net_io,
             session_rx_bytes: 0,
@@ -331,7 +379,9 @@ impl SystemMonitor {
             cached_disks,
             self_pid,
             current_uid,
-            home_dir: std::env::var("HOME").ok(),
+            home_dir: std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .ok(),
         }
     }
 
@@ -351,6 +401,18 @@ impl SystemMonitor {
             self.disks.refresh(true);
             self.cached_disks = collect_disks(&self.disks);
             self.refresh_network_info();
+        }
+        #[cfg(target_os = "windows")]
+        if !self.hw_inventory_applied
+            && let Ok(mut guard) = self.hw_inventory.lock()
+            && let Some(inv) = guard.take()
+        {
+            if self.info.gpus.is_empty() && !inv.gpus.is_empty() {
+                self.info.gpus = inv.gpus;
+            }
+            self.info.storage_models = inv.storage_models;
+            self.info.usb_devices = inv.usb_names;
+            self.hw_inventory_applied = true;
         }
         self.tick_count = self.tick_count.wrapping_add(1);
 
@@ -392,8 +454,17 @@ impl SystemMonitor {
         };
         self.mem_history.push(mem_pct.clamp(0.0, 100.0));
 
-        // Compute live disk read/write MB/s from /proc/diskstats deltas
+        // Compute live disk read/write bytes/sec
+        #[cfg(target_os = "windows")]
+        let (disk_read_bps, disk_write_bps) = self
+            .disk_io_counter
+            .as_mut()
+            .and_then(|c| c.sample())
+            .unwrap_or((0.0, 0.0));
+
+        #[cfg(not(target_os = "windows"))]
         let (mut disk_read_bps, mut disk_write_bps) = (0.0_f32, 0.0_f32);
+        #[cfg(not(target_os = "windows"))]
         if let Some((cur_r, cur_w)) = read_diskstats_totals() {
             let now = Instant::now();
             if let Some((prev_r, prev_w, prev_t)) = self.last_disk_io {
@@ -409,10 +480,18 @@ impl SystemMonitor {
         self.disk_write_history
             .push(disk_write_bps / (1024.0 * 1024.0));
 
-        // Live network rx/tx from /proc/net/dev
+        // Live network rx/tx
         let (mut net_rx_bps, mut net_tx_bps) = (0.0_f32, 0.0_f32);
         let mut net_interfaces = Vec::new();
-        if let Some(cur_net) = read_net_dev() {
+        #[cfg(target_os = "windows")]
+        let cur_net_opt = {
+            self.networks.refresh(true);
+            Some(read_windows_net_totals(&self.networks))
+        };
+        #[cfg(not(target_os = "windows"))]
+        let cur_net_opt = read_net_dev();
+
+        if let Some(cur_net) = cur_net_opt {
             let now = Instant::now();
             let dt = self
                 .last_net_io
@@ -493,7 +572,7 @@ impl SystemMonitor {
                     memory_bytes: p.memory(),
                     disk_read_bytes: disk_io.read_bytes,
                     disk_written_bytes: disk_io.written_bytes,
-                    uid: p.user_id().map(|u| **u),
+                    uid: p.user_id().map(|u| u.to_string()),
                     is_zombie: matches!(status, ProcessStatus::Zombie),
                     status_label: format_status(status),
                     has_exe: p.exe().is_some(),
@@ -525,23 +604,39 @@ impl SystemMonitor {
             session_tx_bytes: self.session_tx_bytes,
             battery,
             processes,
-            current_uid: self.current_uid,
+            current_uid: self.current_uid.clone(),
             self_pid: self.self_pid,
         }
     }
 
     pub fn refresh_network_info(&mut self) {
-        self.info.ip_addresses = read_ip_addresses();
-        self.info.gateway = read_default_gateway();
-        self.info.dns_servers = read_dns_servers();
-        self.info.usb_devices = read_usb_devices();
+        #[cfg(target_os = "windows")]
+        {
+            let (addrs, gateway, dns) = crate::platform_win::read_network_config();
+            self.info.ip_addresses = addrs;
+            self.info.gateway = gateway;
+            self.info.dns_servers = dns;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.info.ip_addresses = read_ip_addresses();
+            self.info.gateway = read_default_gateway();
+            self.info.dns_servers = read_dns_servers();
+            self.info.usb_devices = read_usb_devices();
+        }
     }
 
     pub fn terminate_processes(&self, pids: &[u32], force: bool) -> Result<String, String> {
         if pids.len() == 1 {
             return self.terminate_process(pids[0], force);
         }
-        let sig_name = if force { "SIGKILL" } else { "SIGTERM" };
+        let sig_name = if cfg!(target_os = "windows") {
+            if force { "cierre forzado" } else { "cierre" }
+        } else if force {
+            "SIGKILL"
+        } else {
+            "SIGTERM"
+        };
         let mut ok_count = 0usize;
         let mut fail_count = 0usize;
         for &pid in pids {
@@ -551,10 +646,10 @@ impl SystemMonitor {
             }
         }
         if ok_count > 0 && fail_count == 0 {
-            Ok(format!("Señal {sig_name} enviada a {ok_count} procesos."))
+            Ok(format!("Señal de {sig_name} enviada a {ok_count} procesos."))
         } else if ok_count > 0 {
             Ok(format!(
-                "Señal {sig_name} enviada a {ok_count} procesos ({fail_count} sin permiso o ya cerrados)."
+                "Señal de {sig_name} enviada a {ok_count} procesos ({fail_count} sin permiso o ya cerrados)."
             ))
         } else {
             Err(format!("No se pudo cerrar ninguno de los {fail_count} procesos."))
@@ -566,16 +661,45 @@ impl SystemMonitor {
             return Err(format!("El proceso PID {pid} ya no existe."));
         };
 
-        let signal = if force { Signal::Kill } else { Signal::Term };
-        let sig_name = if force { "SIGKILL" } else { "SIGTERM" };
         let name = proc.name().to_string_lossy().into_owned();
 
-        match proc.kill_with(signal) {
-            Some(true) => Ok(format!("Señal {sig_name} enviada a {name} (PID {pid}).")),
-            Some(false) => Err(format!(
-                "No se pudo cerrar {name} (PID {pid}): permiso denegado o proceso protegido."
-            )),
-            None => Err(format!("Señal {sig_name} no soportada en este sistema.")),
+        #[cfg(target_os = "windows")]
+        {
+            if !force {
+                let output = crate::platform_win::hidden_command("taskkill")
+                    .args(["/PID", &pid.to_string()])
+                    .output();
+                return match output {
+                    Ok(out) if out.status.success() => Ok(format!(
+                        "Solicitud de cierre enviada a {name} (PID {pid})."
+                    )),
+                    _ => Err(format!(
+                        "No se pudo cerrar suavemente {name} (PID {pid}). Usa FORZAR CIERRE si no responde."
+                    )),
+                };
+            }
+            return match proc.kill_with(Signal::Kill) {
+                Some(true) => Ok(format!(
+                    "Proceso {name} (PID {pid}) terminado forzadamente."
+                )),
+                _ => Err(format!(
+                    "No se pudo cerrar {name} (PID {pid}): permiso denegado o proceso protegido."
+                )),
+            };
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let signal = if force { Signal::Kill } else { Signal::Term };
+            let sig_name = if force { "SIGKILL" } else { "SIGTERM" };
+
+            match proc.kill_with(signal) {
+                Some(true) => Ok(format!("Señal {sig_name} enviada a {name} (PID {pid}).")),
+                Some(false) => Err(format!(
+                    "No se pudo cerrar {name} (PID {pid}): permiso denegado o proceso protegido."
+                )),
+                None => Err(format!("Señal {sig_name} no soportada en este sistema.")),
+            }
         }
     }
 }
@@ -612,8 +736,9 @@ pub fn build_process_labels(
 
     let mut display_name = base_name.clone();
     let lower = base_name.to_ascii_lowercase();
+    let runtime_stem = lower.strip_suffix(".exe").unwrap_or(&lower);
 
-    // Show Chromium/Electron subprocess role (e.g. "chrome · renderer", "code · gpu-process")
+    // Show Chromium/Electron subprocess role (e.g. "chrome · renderer", "code.exe · gpu-process")
     if let Some(role) = args
         .iter()
         .find_map(|a| a.strip_prefix("--type="))
@@ -621,8 +746,21 @@ pub fn build_process_labels(
     {
         display_name = format!("{base_name} · {role}");
     } else if matches!(
-        lower.as_str(),
-        "node" | "python" | "python3" | "ruby" | "java" | "deno" | "bun" | "bash" | "zsh" | "sh"
+        runtime_stem,
+        "node"
+            | "python"
+            | "python3"
+            | "pythonw"
+            | "ruby"
+            | "java"
+            | "deno"
+            | "bun"
+            | "bash"
+            | "zsh"
+            | "sh"
+            | "powershell"
+            | "pwsh"
+            | "cmd"
     ) {
         // Show the target script/entry file for generic runtimes
         if let Some(target) = args.iter().find(|a| !a.starts_with('-') && !a.is_empty()) {
@@ -646,9 +784,17 @@ pub fn build_process_labels(
 fn shorten_home(path: &str, home_dir: Option<&str>) -> String {
     if let Some(home) = home_dir
         && !home.is_empty()
-        && let Some(rest) = path.strip_prefix(home)
     {
-        return format!("~{rest}");
+        if let Some(rest) = path.strip_prefix(home) {
+            return format!("~{rest}");
+        }
+        #[cfg(target_os = "windows")]
+        if path.len() >= home.len()
+            && path.is_char_boundary(home.len())
+            && path[..home.len()].eq_ignore_ascii_case(home)
+        {
+            return format!("~{}", &path[home.len()..]);
+        }
     }
     path.to_string()
 }
@@ -697,8 +843,14 @@ fn collect_disks(disks: &Disks) -> Vec<DiskEntry> {
         }
 
         let used_bytes = total_bytes.saturating_sub(disk.available_space());
+        let raw_name = disk.name().to_string_lossy().into_owned();
+        let device = if raw_name.trim().is_empty() {
+            format!("Disco local ({})", mount_point.trim_end_matches('\\'))
+        } else {
+            raw_name
+        };
         entries.push(DiskEntry {
-            device: disk.name().to_string_lossy().into_owned(),
+            device,
             mount_point,
             fs_type,
             total_bytes,
@@ -757,6 +909,7 @@ fn read_named_hwmon_temp(preferred_names: &[&str]) -> Option<f32> {
     None
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn is_whole_block_disk(name: &str) -> bool {
     if let Some(rest) = name.strip_prefix("nvme") {
         // nvme0n1 is whole disk; nvme0n1p1 is a partition
@@ -770,6 +923,7 @@ fn is_whole_block_disk(name: &str) -> bool {
     false
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_diskstats_totals(content: &str) -> (u64, u64) {
     let mut read_sectors = 0u64;
     let mut write_sectors = 0u64;
@@ -788,23 +942,68 @@ pub fn parse_diskstats_totals(content: &str) -> (u64, u64) {
     (read_sectors.saturating_mul(512), write_sectors.saturating_mul(512))
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_diskstats_totals() -> Option<(u64, u64)> {
     let content = std::fs::read_to_string("/proc/diskstats").ok()?;
     Some(parse_diskstats_totals(&content))
+}
+
+fn new_command(bin: &str) -> Command {
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform_win::hidden_command(bin)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(bin)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_net_totals(networks: &sysinfo::Networks) -> HashMap<String, (u64, u64)> {
+    let mut map = HashMap::new();
+    for (name, data) in networks {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("loopback") {
+            continue;
+        }
+        map.insert(
+            name.clone(),
+            (data.total_received(), data.total_transmitted()),
+        );
+    }
+    map
 }
 
 fn read_gpu_metrics() -> Option<GpuMetrics> {
     if let Some(nv) = read_nvidia_gpu() {
         return Some(nv);
     }
-    if let Some(amd) = read_amd_sysfs_gpu() {
-        return Some(amd);
+    #[cfg(target_os = "windows")]
+    {
+        if let Some((name, vram_total_bytes)) = crate::platform_win::read_registry_primary_gpu() {
+            return Some(GpuMetrics {
+                name,
+                usage_percent: 0.0,
+                vram_used_bytes: 0,
+                vram_total_bytes,
+                temp_celsius: None,
+                power_watts: None,
+            });
+        }
+        return None;
     }
-    read_intel_sysfs_gpu()
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(amd) = read_amd_sysfs_gpu() {
+            return Some(amd);
+        }
+        read_intel_sysfs_gpu()
+    }
 }
 
 fn read_nvidia_gpu() -> Option<GpuMetrics> {
-    let output = Command::new("nvidia-smi")
+    let output = new_command("nvidia-smi")
         .args([
             "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
             "--format=csv,noheader,nounits",
@@ -864,7 +1063,7 @@ pub fn parse_nvidia_pmon(output: &str) -> HashMap<u32, ProcessGpuUsage> {
 }
 
 fn read_nvidia_process_gpu() -> HashMap<u32, ProcessGpuUsage> {
-    let Ok(output) = Command::new("nvidia-smi")
+    let Ok(output) = new_command("nvidia-smi")
         .args(["pmon", "-c", "1", "-s", "um"])
         .output()
     else {
@@ -876,6 +1075,7 @@ fn read_nvidia_process_gpu() -> HashMap<u32, ProcessGpuUsage> {
     parse_nvidia_pmon(&String::from_utf8_lossy(&output.stdout))
 }
 
+#[cfg(not(target_os = "windows"))]
 fn drm_card_paths() -> Vec<std::path::PathBuf> {
     let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
         return Vec::new();
@@ -893,6 +1093,7 @@ fn drm_card_paths() -> Vec<std::path::PathBuf> {
     cards
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_hwmon_temp(device_dir: &std::path::Path) -> Option<f32> {
     let hwmon_dir = device_dir.join("hwmon");
     let entries = std::fs::read_dir(hwmon_dir).ok()?;
@@ -907,6 +1108,7 @@ fn read_hwmon_temp(device_dir: &std::path::Path) -> Option<f32> {
     None
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_amd_sysfs_gpu() -> Option<GpuMetrics> {
     for card in drm_card_paths() {
         let dev = card.join("device");
@@ -941,6 +1143,7 @@ fn read_amd_sysfs_gpu() -> Option<GpuMetrics> {
     None
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn freq_ratio_percent(act_mhz: f32, max_mhz: f32) -> f32 {
     if max_mhz <= 0.0 {
         return 0.0;
@@ -948,6 +1151,7 @@ pub fn freq_ratio_percent(act_mhz: f32, max_mhz: f32) -> f32 {
     (act_mhz / max_mhz * 100.0).clamp(0.0, 100.0)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_intel_sysfs_gpu() -> Option<GpuMetrics> {
     for card in drm_card_paths() {
         let dev = card.join("device");
@@ -977,6 +1181,7 @@ fn read_intel_sysfs_gpu() -> Option<GpuMetrics> {
     None
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_proc_net_dev(content: &str) -> HashMap<String, (u64, u64)> {
     let mut map = HashMap::new();
     for line in content.lines().skip(2) {
@@ -998,16 +1203,30 @@ pub fn parse_proc_net_dev(content: &str) -> HashMap<String, (u64, u64)> {
     map
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_net_dev() -> Option<HashMap<String, (u64, u64)>> {
     let content = std::fs::read_to_string("/proc/net/dev").ok()?;
     Some(parse_proc_net_dev(&content))
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_sys_u64(path: &Path) -> Option<u64> {
     std::fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()
 }
 
 fn read_battery_info() -> Option<BatteryInfo> {
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform_win::read_battery_info()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        read_linux_battery_info()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_linux_battery_info() -> Option<BatteryInfo> {
     let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
     let mut bats: Vec<std::path::PathBuf> = entries
         .flatten()
@@ -1088,6 +1307,7 @@ fn read_battery_info() -> Option<BatteryInfo> {
     })
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn read_trimmed(path: &str) -> String {
     std::fs::read_to_string(path)
         .map(|s| s.trim().to_string())
@@ -1102,6 +1322,63 @@ fn collect_system_info(sys: &System) -> SystemInfo {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Desconocido".to_string());
 
+    #[cfg(target_os = "windows")]
+    {
+        let (vendor, model, board, bios_version) = crate::platform_win::read_bios_info();
+        let (ip_addresses, gateway, dns_servers) = crate::platform_win::read_network_config();
+        let mut gpus = crate::platform_win::read_registry_gpu_names();
+        if gpus.is_empty()
+            && let Some(g) = read_gpu_metrics()
+        {
+            gpus.push(g.name);
+        }
+        let shell = if std::env::var_os("PSModulePath").is_some() {
+            "PowerShell".to_string()
+        } else {
+            std::env::var("COMSPEC")
+                .ok()
+                .and_then(|s| {
+                    Path::new(&s)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| "cmd.exe".into())
+        };
+        let session_type = match std::env::var("SESSIONNAME").ok().as_deref() {
+            Some(s) if s.to_ascii_uppercase().starts_with("RDP") => "RDP".to_string(),
+            _ => "Win32 / DWM".to_string(),
+        };
+
+        return SystemInfo {
+            hostname: System::host_name().unwrap_or_else(|| "—".into()),
+            os_name: System::long_os_version()
+                .or_else(System::name)
+                .unwrap_or_else(|| "Windows".into()),
+            kernel: System::kernel_version().unwrap_or_else(|| "—".into()),
+            arch: std::env::consts::ARCH.to_string(),
+            user: std::env::var("USERNAME")
+                .or_else(|_| std::env::var("USER"))
+                .unwrap_or_else(|_| "—".into()),
+            shell,
+            desktop_env: "Windows Desktop".into(),
+            session_type,
+            vendor,
+            model,
+            board,
+            bios_version,
+            cpu_brand,
+            physical_cores: sys.physical_core_count().unwrap_or(0),
+            logical_cores: sys.cpus().len(),
+            gpus,
+            storage_models: Vec::new(),
+            usb_devices: Vec::new(),
+            ip_addresses,
+            gateway,
+            dns_servers,
+        };
+    }
+
+    #[cfg(not(target_os = "windows"))]
     SystemInfo {
         hostname: System::host_name().unwrap_or_else(|| "—".into()),
         os_name: System::long_os_version()
@@ -1132,6 +1409,7 @@ fn collect_system_info(sys: &System) -> SystemInfo {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_gpu_list() -> Vec<String> {
     let mut gpus = Vec::new();
     if let Ok(out) = Command::new("lspci").output()
@@ -1155,6 +1433,7 @@ fn read_gpu_list() -> Vec<String> {
     gpus
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_storage_models() -> Vec<(String, String)> {
     let Ok(entries) = std::fs::read_dir("/sys/block") else {
         return Vec::new();
@@ -1174,6 +1453,7 @@ fn read_storage_models() -> Vec<(String, String)> {
     list
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_usb_devices() -> Vec<String> {
     let Ok(entries) = std::fs::read_dir("/sys/bus/usb/devices") else {
         return Vec::new();
@@ -1197,6 +1477,7 @@ fn read_usb_devices() -> Vec<String> {
     devices
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_ip_brief_addr(output: &str) -> Vec<NetworkAddress> {
     let mut list = Vec::new();
     for line in output.lines() {
@@ -1230,6 +1511,7 @@ pub fn parse_ip_brief_addr(output: &str) -> Vec<NetworkAddress> {
     list
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_ip_addresses() -> Vec<NetworkAddress> {
     let Ok(out) = Command::new("ip").args(["-brief", "addr"]).output() else {
         return Vec::new();
@@ -1240,6 +1522,7 @@ fn read_ip_addresses() -> Vec<NetworkAddress> {
     parse_ip_brief_addr(&String::from_utf8_lossy(&out.stdout))
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_proc_net_route_gateway(content: &str) -> Option<String> {
     for line in content.lines().skip(1) {
         let cols: Vec<&str> = line.split_whitespace().collect();
@@ -1253,11 +1536,13 @@ pub fn parse_proc_net_route_gateway(content: &str) -> Option<String> {
     None
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_default_gateway() -> Option<String> {
     let content = std::fs::read_to_string("/proc/net/route").ok()?;
     parse_proc_net_route_gateway(&content)
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_resolv_conf(content: &str) -> Vec<String> {
     content
         .lines()
@@ -1267,6 +1552,7 @@ pub fn parse_resolv_conf(content: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_dns_servers() -> Vec<String> {
     std::fs::read_to_string("/etc/resolv.conf")
         .map(|c| parse_resolv_conf(&c))
@@ -1399,6 +1685,33 @@ mod tests {
         assert_eq!(chrome_group, "chrome");
         assert_eq!(chrome_name, "chrome · renderer");
         assert_eq!(chrome_path, "/opt/google/chrome/chrome");
+
+        let (win_group, win_name, win_path) = build_process_labels(
+            "node.exe",
+            Some(Path::new(r"C:\Users\Demo\app\node.exe")),
+            &[
+                OsString::from("node.exe"),
+                OsString::from(r"C:\Users\Demo\app\index.js"),
+            ],
+            Some(r"C:\Users\Demo"),
+        );
+        assert_eq!(win_group, "node.exe");
+        assert_eq!(win_name, "node.exe · index.js");
+        assert_eq!(win_path, r"~\app\node.exe");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_live_monitor_collects_telemetry() {
+        let mut monitor = SystemMonitor::new();
+        let snap = monitor.refresh();
+        assert!(!monitor.info.hostname.is_empty());
+        assert!(monitor.info.os_name.to_ascii_lowercase().contains("windows"));
+        assert!(monitor.info.logical_cores > 0);
+        assert!(snap.total_memory > 0);
+        assert!(!snap.processes.is_empty());
+        assert!(!snap.disks.is_empty());
+        assert!(snap.current_uid.is_some());
     }
 
     #[test]

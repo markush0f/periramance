@@ -1,6 +1,10 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod advisor;
 mod devices;
 mod monitor;
+#[cfg(target_os = "windows")]
+mod platform_win;
 mod theme;
 mod ui;
 

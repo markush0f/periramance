@@ -366,7 +366,7 @@ impl SystemMonitor {
                 memory_bytes: mem_mib * 1024 * 1024,
                 disk_read_bytes: (tpl.pid as u64 * 92_000) + self.tick * 16_384,
                 disk_written_bytes: (tpl.pid as u64 * 41_000) + self.tick * 8_192,
-                uid: tpl.uid,
+                uid: tpl.uid.map(|u| u.to_string()),
                 is_zombie: false,
                 status_label: if cpu_usage > 2.5 {
                     "Activo".into()
@@ -495,7 +495,7 @@ impl SystemMonitor {
                 remaining_mins: Some(265),
             }),
             processes,
-            current_uid: Some(1000),
+            current_uid: Some("1000".to_string()),
             self_pid: self.self_pid,
         }
     }

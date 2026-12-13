@@ -557,8 +557,13 @@ fn render_overview(
                     );
                     ui.label(RichText::new("%").size(17.0).monospace().color(IRA_VIOLET_HI));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM), |ui| {
+                        let right_meta = if cfg!(target_os = "windows") {
+                            format!("UP {}", format_duration(snapshot.uptime_secs))
+                        } else {
+                            format!("LOAD {:.2}", snapshot.load_avg.0)
+                        };
                         ui.label(
-                            RichText::new(format!("LOAD {:.2}", snapshot.load_avg.0))
+                            RichText::new(right_meta)
                                 .size(12.0)
                                 .monospace()
                                 .color(TEXT_DIM),
@@ -1445,6 +1450,8 @@ fn render_devices(
                                 ui.add_space(8.0);
                                 let scan_txt = if devices.bt_scanning {
                                     "ESCANEANDO..."
+                                } else if cfg!(target_os = "windows") {
+                                    "CONFIGURACIÓN"
                                 } else {
                                     "ESCANEAR (8S)"
                                 };
@@ -1636,9 +1643,17 @@ fn render_devices(
                                             .strong()
                                             .color(TEXT),
                                     );
+                                    let dev_label = if cfg!(target_os = "windows")
+                                        || drive.device.contains(':')
+                                        || drive.device.starts_with('/')
+                                    {
+                                        drive.device.clone()
+                                    } else {
+                                        format!("/dev/{}", drive.device)
+                                    };
                                     let sub = match &drive.mount_point {
-                                        Some(mp) => format!("/dev/{}  ·  {mp}", drive.device),
-                                        None => format!("/dev/{}  ·  Sin montar", drive.device),
+                                        Some(mp) => format!("{dev_label}  ·  {mp}"),
+                                        None => format!("{dev_label}  ·  Sin montar"),
                                     };
                                     ui.label(
                                         RichText::new(sub)
@@ -1882,8 +1897,18 @@ fn render_system_info(
                     );
                 });
                     ui.add_space(8.0);
-                    info_row(ui, "DISTRIBUCIÓN", &info.os_name);
-                    info_row(ui, "KERNEL", &info.kernel);
+                    let os_label = if cfg!(target_os = "windows") {
+                        "SISTEMA"
+                    } else {
+                        "DISTRIBUCIÓN"
+                    };
+                    let kernel_label = if cfg!(target_os = "windows") {
+                        "COMPILACIÓN"
+                    } else {
+                        "KERNEL"
+                    };
+                    info_row(ui, os_label, &info.os_name);
+                    info_row(ui, kernel_label, &info.kernel);
                     info_row(ui, "ARQUITECTURA", &info.arch);
                     info_row(ui, "HOSTNAME", &info.hostname);
                     info_row(ui, "ENCENDIDO", &format_duration(snapshot.uptime_secs));
@@ -2132,7 +2157,7 @@ fn render_processes(ui: &mut egui::Ui, state: &mut UiState, snapshot: &SystemSna
         .iter()
         .filter(|p| {
             if state.only_my_processes
-                && let (Some(cur), Some(uid)) = (snapshot.current_uid, p.uid)
+                && let (Some(cur), Some(uid)) = (&snapshot.current_uid, &p.uid)
                 && cur != uid
             {
                 return false;
@@ -2871,12 +2896,18 @@ fn render_inspector_modal(
                     {
                         let target = if let Some(rest) = proc.cwd.strip_prefix('~') {
                             std::env::var("HOME")
+                                .or_else(|_| std::env::var("USERPROFILE"))
                                 .map(|h| format!("{h}{rest}"))
                                 .unwrap_or_else(|_| proc.cwd.clone())
                         } else {
                             proc.cwd.clone()
                         };
-                        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+                        #[cfg(target_os = "windows")]
+                        crate::platform_win::open_path(&target);
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+                        }
                     }
                 }
 
@@ -2982,10 +3013,20 @@ fn render_kill_modal(
                     *slot = None;
                 }
                 ui.add_space(8.0);
+                let close_label = if cfg!(target_os = "windows") {
+                    "CERRAR"
+                } else {
+                    "CERRAR (SIGTERM)"
+                };
+                let force_label = if cfg!(target_os = "windows") {
+                    "FORZAR CIERRE"
+                } else {
+                    "FORZAR (SIGKILL)"
+                };
                 if ui
                     .add(
                         Button::new(
-                            RichText::new("CERRAR (SIGTERM)")
+                            RichText::new(close_label)
                                 .size(13.0)
                                 .monospace()
                                 .strong()
@@ -3004,7 +3045,7 @@ fn render_kill_modal(
                 if ui
                     .add(
                         Button::new(
-                            RichText::new("FORZAR (SIGKILL)")
+                            RichText::new(force_label)
                                 .size(13.0)
                                 .monospace()
                                 .strong()

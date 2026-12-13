@@ -1,7 +1,7 @@
 use std::collections::HashSet;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -98,13 +98,21 @@ impl DeviceManager {
         match action {
             DeviceAction::Refresh => self.refresh_async(),
             DeviceAction::OpenPath(path) => {
-                let _ = Command::new("xdg-open").arg(path).spawn();
+                #[cfg(target_os = "windows")]
+                crate::platform_win::open_path(&path);
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = Command::new("xdg-open").arg(path).spawn();
+                }
             }
             DeviceAction::BtSetPower(on) => {
                 let state = Arc::clone(&self.state);
                 std::thread::spawn(move || {
-                    let arg = if on { "on" } else { "off" };
-                    let res = run_cmd("bluetoothctl", &["power", arg]);
+                    #[cfg(target_os = "windows")]
+                    let res = crate::platform_win::set_bluetooth_power(on);
+                    #[cfg(not(target_os = "windows"))]
+                    let res = run_cmd("bluetoothctl", &["power", if on { "on" } else { "off" }])
+                        .map(|_| ());
                     let msg = match res {
                         Ok(_) => (
                             true,
@@ -128,16 +136,48 @@ impl DeviceManager {
                 }
                 let state = Arc::clone(&self.state);
                 std::thread::spawn(move || {
-                    let _ = run_cmd("bluetoothctl", &["--timeout", "8", "scan", "on"]);
-                    if let Ok(mut guard) = state.lock() {
-                        guard.bt_scanning = false;
+                    #[cfg(target_os = "windows")]
+                    {
+                        crate::platform_win::open_bluetooth_settings();
+                        if let Ok(mut guard) = state.lock() {
+                            guard.bt_scanning = false;
+                        }
+                        update_after_action(
+                            &state,
+                            (
+                                true,
+                                "Configuración Bluetooth de Windows abierta. Lista actualizada."
+                                    .into(),
+                            ),
+                        );
                     }
-                    update_after_action(&state, (true, "Escaneo Bluetooth completado.".into()));
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let _ = run_cmd("bluetoothctl", &["--timeout", "8", "scan", "on"]);
+                        if let Ok(mut guard) = state.lock() {
+                            guard.bt_scanning = false;
+                        }
+                        update_after_action(
+                            &state,
+                            (true, "Escaneo Bluetooth completado.".into()),
+                        );
+                    }
                 });
             }
             DeviceAction::BtConnect(mac) => {
                 let state = Arc::clone(&self.state);
                 std::thread::spawn(move || {
+                    #[cfg(target_os = "windows")]
+                    let msg = {
+                        crate::platform_win::open_bluetooth_settings();
+                        (
+                            true,
+                            format!(
+                                "Abre Configuración de Windows para conectar {mac}."
+                            ),
+                        )
+                    };
+                    #[cfg(not(target_os = "windows"))]
                     let msg = match run_cmd("bluetoothctl", &["connect", &mac]) {
                         Ok(_) => (true, format!("Conectado a {mac}.")),
                         Err(e) => (false, format!("No se pudo conectar a {mac}: {e}")),
@@ -148,6 +188,17 @@ impl DeviceManager {
             DeviceAction::BtDisconnect(mac) => {
                 let state = Arc::clone(&self.state);
                 std::thread::spawn(move || {
+                    #[cfg(target_os = "windows")]
+                    let msg = {
+                        crate::platform_win::open_bluetooth_settings();
+                        (
+                            true,
+                            format!(
+                                "Abre Configuración de Windows para desconectar {mac}."
+                            ),
+                        )
+                    };
+                    #[cfg(not(target_os = "windows"))]
                     let msg = match run_cmd("bluetoothctl", &["disconnect", &mac]) {
                         Ok(_) => (true, format!("Desconectado de {mac}.")),
                         Err(e) => (false, format!("Error al desconectar {mac}: {e}")),
@@ -158,11 +209,24 @@ impl DeviceManager {
             DeviceAction::BtPairAndConnect(mac) => {
                 let state = Arc::clone(&self.state);
                 std::thread::spawn(move || {
-                    let _ = run_cmd("bluetoothctl", &["pair", &mac]);
-                    let _ = run_cmd("bluetoothctl", &["trust", &mac]);
-                    let msg = match run_cmd("bluetoothctl", &["connect", &mac]) {
-                        Ok(_) => (true, format!("Emparejado y conectado a {mac}.")),
-                        Err(e) => (false, format!("No se pudo emparejar/conectar {mac}: {e}")),
+                    #[cfg(target_os = "windows")]
+                    let msg = {
+                        crate::platform_win::open_bluetooth_settings();
+                        (
+                            true,
+                            format!(
+                                "Abre Configuración de Windows para emparejar {mac}."
+                            ),
+                        )
+                    };
+                    #[cfg(not(target_os = "windows"))]
+                    let msg = {
+                        let _ = run_cmd("bluetoothctl", &["pair", &mac]);
+                        let _ = run_cmd("bluetoothctl", &["trust", &mac]);
+                        match run_cmd("bluetoothctl", &["connect", &mac]) {
+                            Ok(_) => (true, format!("Emparejado y conectado a {mac}.")),
+                            Err(e) => (false, format!("No se pudo emparejar/conectar {mac}: {e}")),
+                        }
                     };
                     update_after_action(&state, msg);
                 });
@@ -170,6 +234,17 @@ impl DeviceManager {
             DeviceAction::BtRemove(mac) => {
                 let state = Arc::clone(&self.state);
                 std::thread::spawn(move || {
+                    #[cfg(target_os = "windows")]
+                    let msg = {
+                        crate::platform_win::open_bluetooth_settings();
+                        (
+                            true,
+                            format!(
+                                "Abre Configuración de Windows para quitar {mac}."
+                            ),
+                        )
+                    };
+                    #[cfg(not(target_os = "windows"))]
                     let msg = match run_cmd("bluetoothctl", &["remove", &mac]) {
                         Ok(_) => (true, format!("Dispositivo {mac} olvidado.")),
                         Err(e) => (false, format!("Error al olvidar {mac}: {e}")),
@@ -180,10 +255,18 @@ impl DeviceManager {
             DeviceAction::MountDrive(dev) => {
                 let state = Arc::clone(&self.state);
                 std::thread::spawn(move || {
-                    let dev_path = format!("/dev/{dev}");
-                    let msg = match run_cmd("udisksctl", &["mount", "-b", &dev_path]) {
-                        Ok(out) => (true, out.trim().to_string()),
-                        Err(e) => (false, format!("No se pudo montar {dev_path}: {e}")),
+                    #[cfg(target_os = "windows")]
+                    let msg = match crate::platform_win::mount_removable_drive(&dev) {
+                        Ok(out) => (true, out),
+                        Err(e) => (false, format!("No se pudo montar {dev}: {e}")),
+                    };
+                    #[cfg(not(target_os = "windows"))]
+                    let msg = {
+                        let dev_path = format!("/dev/{dev}");
+                        match run_cmd("udisksctl", &["mount", "-b", &dev_path]) {
+                            Ok(out) => (true, out.trim().to_string()),
+                            Err(e) => (false, format!("No se pudo montar {dev_path}: {e}")),
+                        }
                     };
                     update_after_action(&state, msg);
                 });
@@ -194,12 +277,23 @@ impl DeviceManager {
             } => {
                 let state = Arc::clone(&self.state);
                 std::thread::spawn(move || {
-                    let dev_path = format!("/dev/{device}");
-                    let parent_path = format!("/dev/{parent_disk}");
-                    let _ = run_cmd("udisksctl", &["unmount", "-b", &dev_path]);
-                    let msg = match run_cmd("udisksctl", &["power-off", "-b", &parent_path]) {
-                        Ok(_) => (true, format!("Unidad {dev_path} expulsada con seguridad.")),
-                        Err(e) => (false, format!("No se pudo expulsar {dev_path}: {e}")),
+                    #[cfg(target_os = "windows")]
+                    let msg = {
+                        let _ = parent_disk;
+                        match crate::platform_win::eject_removable_drive(&device) {
+                            Ok(m) => (true, m),
+                            Err(e) => (false, e),
+                        }
+                    };
+                    #[cfg(not(target_os = "windows"))]
+                    let msg = {
+                        let dev_path = format!("/dev/{device}");
+                        let parent_path = format!("/dev/{parent_disk}");
+                        let _ = run_cmd("udisksctl", &["unmount", "-b", &dev_path]);
+                        match run_cmd("udisksctl", &["power-off", "-b", &parent_path]) {
+                            Ok(_) => (true, format!("Unidad {dev_path} expulsada con seguridad.")),
+                            Err(e) => (false, format!("No se pudo expulsar {dev_path}: {e}")),
+                        }
                     };
                     update_after_action(&state, msg);
                 });
@@ -223,7 +317,7 @@ fn update_after_action(state: &Arc<Mutex<DevicesSnapshot>>, feedback: (bool, Str
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn run_cmd(bin: &str, args: &[&str]) -> Result<String, String> {
     let output = Command::new(bin)
         .args(args)
@@ -247,31 +341,39 @@ fn run_cmd(bin: &str, args: &[&str]) -> Result<String, String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_bluetooth_state() -> (bool, bool, Vec<BluetoothDevice>) {
-    let Ok(show) = run_cmd("bluetoothctl", &["show"]) else {
-        return (false, false, Vec::new());
-    };
-    let powered = show
-        .lines()
-        .any(|l| l.trim().eq_ignore_ascii_case("Powered: yes"));
-
-    let Ok(dev_list) = run_cmd("bluetoothctl", &["devices"]) else {
-        return (true, powered, Vec::new());
-    };
-    let mut devices = Vec::new();
-    for (mac, name) in parse_bluetooth_devices(&dev_list) {
-        let info_out = run_cmd("bluetoothctl", &["info", &mac]).unwrap_or_default();
-        let dev = parse_bluetooth_info(&mac, &name, &info_out);
-        devices.push(dev);
+    #[cfg(target_os = "windows")]
+    {
+        return crate::platform_win::read_bluetooth_state();
     }
-    devices.sort_by(|a, b| {
-        b.connected
-            .cmp(&a.connected)
-            .then_with(|| b.paired.cmp(&a.paired))
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
-    });
-    (true, powered, devices)
+    #[cfg(not(target_os = "windows"))]
+    {
+        let Ok(show) = run_cmd("bluetoothctl", &["show"]) else {
+            return (false, false, Vec::new());
+        };
+        let powered = show
+            .lines()
+            .any(|l| l.trim().eq_ignore_ascii_case("Powered: yes"));
+
+        let Ok(dev_list) = run_cmd("bluetoothctl", &["devices"]) else {
+            return (true, powered, Vec::new());
+        };
+        let mut devices = Vec::new();
+        for (mac, name) in parse_bluetooth_devices(&dev_list) {
+            let info_out = run_cmd("bluetoothctl", &["info", &mac]).unwrap_or_default();
+            let dev = parse_bluetooth_info(&mac, &name, &info_out);
+            devices.push(dev);
+        }
+        devices.sort_by(|a, b| {
+            b.connected
+                .cmp(&a.connected)
+                .then_with(|| b.paired.cmp(&a.paired))
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+        (true, powered, devices)
+    }
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_bluetooth_devices(output: &str) -> Vec<(String, String)> {
     let mut list = Vec::new();
     for line in output.lines() {
@@ -291,6 +393,7 @@ pub fn parse_bluetooth_devices(output: &str) -> Vec<(String, String)> {
     list
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_bluetooth_info(mac: &str, fallback_name: &str, info: &str) -> BluetoothDevice {
     let mut name = fallback_name.to_string();
     let mut connected = false;
@@ -339,6 +442,7 @@ pub fn parse_bluetooth_info(mac: &str, fallback_name: &str, info: &str) -> Bluet
     }
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn format_usb_speed(mbps: &str) -> String {
     match mbps.trim() {
         "1.5" | "12" => format!("USB 1.1 ({mbps} Mbps)"),
@@ -353,44 +457,52 @@ pub fn format_usb_speed(mbps: &str) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_usb_devices() -> Vec<UsbDevice> {
-    let Ok(entries) = std::fs::read_dir("/sys/bus/usb/devices") else {
-        return Vec::new();
-    };
-    let mut seen = HashSet::new();
-    let mut list = Vec::new();
-
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        let port = entry.file_name().to_string_lossy().into_owned();
-        if port.contains(':') {
-            continue;
-        }
-        let Ok(prod) = std::fs::read_to_string(dir.join("product")) else {
-            continue;
-        };
-        let name = prod.trim().to_string();
-        let lower = name.to_ascii_lowercase();
-        if name.is_empty() || lower.contains("host controller") || lower.contains("root hub") {
-            continue;
-        }
-        let manufacturer = std::fs::read_to_string(dir.join("manufacturer"))
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        let speed = std::fs::read_to_string(dir.join("speed")).unwrap_or_default();
-
-        if seen.insert((port.clone(), name.clone())) {
-            list.push(UsbDevice {
-                port,
-                name,
-                manufacturer,
-                speed_label: format_usb_speed(&speed),
-            });
-        }
+    #[cfg(target_os = "windows")]
+    {
+        return crate::platform_win::read_usb_devices_detailed();
     }
-    list.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
-    list
+    #[cfg(not(target_os = "windows"))]
+    {
+        let Ok(entries) = std::fs::read_dir("/sys/bus/usb/devices") else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::new();
+        let mut list = Vec::new();
+
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let port = entry.file_name().to_string_lossy().into_owned();
+            if port.contains(':') {
+                continue;
+            }
+            let Ok(prod) = std::fs::read_to_string(dir.join("product")) else {
+                continue;
+            };
+            let name = prod.trim().to_string();
+            let lower = name.to_ascii_lowercase();
+            if name.is_empty() || lower.contains("host controller") || lower.contains("root hub") {
+                continue;
+            }
+            let manufacturer = std::fs::read_to_string(dir.join("manufacturer"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let speed = std::fs::read_to_string(dir.join("speed")).unwrap_or_default();
+
+            if seen.insert((port.clone(), name.clone())) {
+                list.push(UsbDevice {
+                    port,
+                    name,
+                    manufacturer,
+                    speed_label: format_usb_speed(&speed),
+                });
+            }
+        }
+        list.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+        list
+    }
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn extract_kv(line: &str, key: &str) -> String {
     let needle = format!("{key}=\"");
     let Some(start) = line.find(&needle) else {
@@ -403,6 +515,7 @@ fn extract_kv(line: &str, key: &str) -> String {
     rest[..end].trim().to_string()
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_lsblk_removable(output: &str) -> Vec<RemovableDrive> {
     let mut drives = Vec::new();
     let mut usb_disks: HashSet<String> = HashSet::new();
@@ -473,16 +586,23 @@ pub fn parse_lsblk_removable(output: &str) -> Vec<RemovableDrive> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_removable_drives() -> Vec<RemovableDrive> {
-    let Ok(out) = run_cmd(
-        "lsblk",
-        &["-P", "-o", "NAME,PKNAME,TYPE,MODEL,SIZE,TRAN,RM,MOUNTPOINT"],
-    ) else {
-        return Vec::new();
-    };
-    parse_lsblk_removable(&out)
+    #[cfg(target_os = "windows")]
+    {
+        return crate::platform_win::read_removable_drives();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let Ok(out) = run_cmd(
+            "lsblk",
+            &["-P", "-o", "NAME,PKNAME,TYPE,MODEL,SIZE,TRAN,RM,MOUNTPOINT"],
+        ) else {
+            return Vec::new();
+        };
+        parse_lsblk_removable(&out)
+    }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[allow(dead_code)]
 fn _path_exists(p: &str) -> bool {
     Path::new(p).exists()
